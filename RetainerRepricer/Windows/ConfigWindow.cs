@@ -181,6 +181,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         var currentCid = _sellListEditingCharacter;
         // Isolate active input and popup IDs when switching the editing target.
         ImGui.PushID($"sell_character_{currentCid}");
+        DrawTemporaryVendorQueue(currentCid);
         DrawSellListAddItems(currentCid);
         DrawSellListSearch();
 

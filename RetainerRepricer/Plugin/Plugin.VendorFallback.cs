@@ -99,7 +99,8 @@ public unsafe sealed partial class Plugin
 
     private void TickAutoVendorFallback(DateTime now, bool retainerSellVisible)
     {
-        if (_vendorFallbackStage == VendorFallbackStage.None || !_hasPendingSellSlot || !_currentSellItemIsAutoDiscovered)
+        if (_vendorFallbackStage == VendorFallbackStage.None || !_hasPendingSellSlot ||
+            (!_currentSellItemIsAutoDiscovered && !_temporaryVendorActive))
         {
             StopRun(RunStopReason.Error);
             return;
@@ -177,7 +178,9 @@ public unsafe sealed partial class Plugin
                 _vendorFallbackNextSelectionCheckUtc = now + TimeSpan.FromMilliseconds(250);
                 if (!IsAutoVendorFallbackStillEligible())
                 {
-                    FinishAutoVendorFallbackWithoutDispatch(now, "vendor permission, protection, price threshold, or inventory changed before selection");
+                    FinishAutoVendorFallbackWithoutDispatch(now, _temporaryVendorActive
+                        ? "temporary queue permission, protection, or inventory changed before selection"
+                        : "vendor permission, protection, price threshold, or inventory changed before selection");
                     return;
                 }
                 var selected = _uiReader.TrySelectLiveRetainerVendorSell(
@@ -221,6 +224,11 @@ public unsafe sealed partial class Plugin
                         Log.Information("[RR][VendorFallback] Verified item={ItemId} HQ={Hq} expectedRemoval={Expected} observedRemoval={Observed}.",
                             _currentSellItemId, _currentSellItemIsHq, _vendorFallbackExpectedQuantity, removed);
                         _sellState.VendorSaleVerifiedThisRetainer = true;
+                        if (_temporaryVendorActive)
+                        {
+                            FinishTemporaryVendorStack(now, verified: true);
+                            return;
+                        }
                         FinishAutoVendorFallbackAsSkipped(now);
                         return;
                     }
@@ -247,6 +255,11 @@ public unsafe sealed partial class Plugin
     private void FinishAutoVendorFallbackWithoutDispatch(DateTime now, string reason)
     {
         Log.Warning("[RR][VendorFallback] Not dispatched; {Reason}. Continuing RR run without retry.", reason);
+        if (_temporaryVendorActive)
+        {
+            FinishTemporaryVendorStack(now, verified: false);
+            return;
+        }
         FinishAutoVendorFallbackAsSkipped(now);
     }
 
@@ -263,6 +276,8 @@ public unsafe sealed partial class Plugin
 
     private bool IsAutoVendorFallbackStillEligible()
     {
+        if (_temporaryVendorActive) return IsTemporaryVendorStillEligible();
+
         if (CurrentCharacterId != _runCharacterId || !_hasPendingSellSlot || !_currentSellItemIsAutoDiscovered ||
             !Configuration.GetEffectiveVendorAllowlist(_runCharacterId).Contains(
                 Configuration.MakeSellKey(_currentSellItemId, _currentSellItemIsHq)))

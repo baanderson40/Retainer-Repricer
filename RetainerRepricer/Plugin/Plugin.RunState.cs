@@ -88,6 +88,9 @@ public unsafe sealed partial class Plugin
         /// <summary>Sell an AutoList threshold-rejected inventory stack through the retainer NPC.</summary>
         Sell_VendorFallback,
 
+        /// <summary>Resolve session-only item-quality NPC-sale intents from live inventory.</summary>
+        Sell_TemporaryVendor,
+
         /// <summary>Unwind any stray addons and return to RetainerList.</summary>
         ExitToRetainerList,
 

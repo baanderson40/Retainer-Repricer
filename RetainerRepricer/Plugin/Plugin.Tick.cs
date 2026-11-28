@@ -217,6 +217,8 @@ public unsafe sealed partial class Plugin
                             _needsExistingListingScan = false;
                     }
 
+                    if (TryStartTemporaryVendorPass(now)) return;
+
                     var retainerLabel = DescribeCurrentRetainerForLog();
                     var needListingScan = _needsExistingListingScan && _listedCountThisRetainer > 0;
 
@@ -263,6 +265,10 @@ public unsafe sealed partial class Plugin
             #endregion
 
             #region Repricing existing listed items
+
+            case RunPhase.Sell_TemporaryVendor:
+                TickTemporaryVendor(now);
+                return;
 
             case RunPhase.OpeningSellItem:
                 {
@@ -1803,6 +1809,9 @@ public unsafe sealed partial class Plugin
                         if (c.ItemId == 0)
                             continue;
 
+                        if (IsTemporaryVendorReservedForRun(c.ItemId, c.IsHq))
+                            continue;
+
                         if (c.IsAutoDiscovered && _sellState.AutoListBadRequestItems.Contains(c.ItemId))
                             continue;
 
@@ -2218,7 +2227,19 @@ public unsafe sealed partial class Plugin
                             else
                             {
                                 var unit = (AtkUnitBase*)yesNoAddon.Address;
-                                Callback.Fire(unit, updateState: true, 0);
+                                if (_temporaryVendorSaleVerifiedThisRetainer)
+                                {
+                                    if (!TryConfirmTemporaryVendorExit(yesNoAddon.Address))
+                                    {
+                                        Log.Error("[RR][TempVendor] Vendor-exit dialog was not a ready, recognized buyback warning; leaving untouched and stopping.");
+                                        StopRun(RunStopReason.Error);
+                                        return;
+                                    }
+                                }
+                                else
+                                {
+                                    Callback.Fire(unit, updateState: true, 0);
+                                }
                                 _sellState.VendorExitConfirmationAccepted = true;
                                 _sellState.VendorExitConfirmationAttempted = true;
                                 _lastActionUtc = now;
@@ -2430,6 +2451,7 @@ public unsafe sealed partial class Plugin
 
     private void InitializePerRetainerSellState()
     {
+        _temporaryVendorSaleVerifiedThisRetainer = false;
         _sellListCountCaptured = false;
         _listedCountThisRetainer = 0;
         _slotIndexToOpen = 0;

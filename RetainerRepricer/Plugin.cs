@@ -442,6 +442,7 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
         _runScope = RunScope.AllEnabledRetainers;
         _runCharacterId = CurrentCharacterId;
         _runMode = mode;
+        SnapshotTemporaryVendorQueue();
 
         var count = list->GetItemCount();
         for (int i = 0; i < count; i++)
@@ -551,6 +552,7 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
         _runScope = RunScope.CurrentRetainer;
         _runCharacterId = cid;
         _runMode = mode;
+        SnapshotTemporaryVendorQueue();
         _currentRetainerId = retainerId;
         _currentRetainerName = retainerName;
         _currentRetainerAllowsReprice = behavior.AllowReprice;
@@ -603,6 +605,7 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
         _runScope = RunScope.AllEnabledRetainers;
         _runCharacterId = CurrentCharacterId;
         _runMode = mode;
+        SnapshotTemporaryVendorQueue();
 
         var count = list->GetItemCount();
         for (int i = 0; i < count; i++)
@@ -645,6 +648,7 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
 
     internal void StopRun(RunStopReason reason = RunStopReason.Manual)
     {
+        ResetTemporaryVendorRunState();
         IsRunning = false;
         _runStopReason = reason;
         _runPhase = RunPhase.Idle;
@@ -703,6 +707,7 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
 
     private void ResetRunState()
     {
+        ResetTemporaryVendorRunState();
         _runStopReason = RunStopReason.Manual;
         _runScope = RunScope.AllEnabledRetainers;
         _runCharacterId = 0;

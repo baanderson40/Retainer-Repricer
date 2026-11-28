@@ -183,6 +183,7 @@ internal sealed class ContextMenuManager : IDisposable
             if (quickListVisible)
                 AddQuickListMenuItem(args, containerType, slotIndex);
 
+            AddTemporaryVendorMenuItem(args, itemId, isHq, (int)containerType, slotIndex);
             return;
         }
 
@@ -202,6 +203,7 @@ internal sealed class ContextMenuManager : IDisposable
                     .Build(),
             });
 
+            AddTemporaryVendorMenuItem(args, itemId, isHq, (int)containerType, slotIndex);
             return;
         }
 
@@ -240,12 +242,40 @@ internal sealed class ContextMenuManager : IDisposable
         if (quickListVisible)
             AddQuickListMenuItem(args, containerType, slotIndex);
 
+        AddTemporaryVendorMenuItem(args, itemId, isHq, (int)containerType, slotIndex);
         AddAutoListBlacklistMenuItem(args, itemId, isHq);
     }
 
     #endregion
 
     #region Helpers
+
+    private void AddTemporaryVendorMenuItem(IMenuOpenedArgs args, uint itemId, bool isHq, int container, int slot)
+    {
+        var cid = _plugin.CurrentCharacterId;
+        if (cid == 0 || _config.IsCharacterBlacklisted(cid)) return;
+        var queued = _plugin.IsTemporaryVendorQueued(cid, itemId, isHq);
+        var snapshot = _plugin.UiReader.GetVendorInventorySnapshot();
+        var eligible = snapshot.IsComplete && snapshot.Stacks.Any(stack =>
+            stack.Container == container && stack.Slot == slot && stack.ItemId == itemId &&
+            stack.IsHq == isHq && Plugin.IsTemporaryVendorStackEligible(stack));
+        if (!queued && !eligible) return;
+        args.AddMenuItem(new MenuItem
+        {
+            Prefix = PrefixIcon,
+            PrefixColor = PrefixColor,
+            IsEnabled = true,
+            Name = new SeStringBuilder().AddUiForeground(
+                queued ? " - Remove Quick Vendor"
+                    : " + Quick Vendor",
+                queued ? RemoveColor : PrefixColor).Build(),
+            OnClicked = _ =>
+            {
+                if (queued) _plugin.RemoveTemporaryVendor(cid, itemId, isHq);
+                else _plugin.QueueTemporaryVendor(cid, itemId, isHq);
+            },
+        });
+    }
 
     private void AddAutoListBlacklistMenuItem(IMenuOpenedArgs args, uint itemId, bool isHq)
     {
