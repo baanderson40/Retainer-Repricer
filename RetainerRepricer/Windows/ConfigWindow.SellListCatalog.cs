@@ -151,7 +151,12 @@ public sealed partial class ConfigWindow
 
     private void DrawSellCatalogFilters()
     {
-        ImGui.BeginChild("##sell_catalog_filters", new Vector2(0, 190f * ImGuiHelpers.GlobalScale), true);
+        var style = ImGui.GetStyle();
+        var filterHeight = 5f * ImGui.GetFrameHeight() +
+            4f * style.ItemSpacing.Y +
+            2f * style.WindowPadding.Y +
+            2f * ImGuiHelpers.GlobalScale;
+        ImGui.BeginChild("##sell_catalog_filters", new Vector2(0, filterHeight), true);
         ImGui.SetNextItemWidth(BlocklistInputWidth);
         if (ImGui.BeginCombo("##sell_catalog_categories", _sellCatalogCategories.Count == _sellCatalog!.Categories.Count ? "All categories" : $"{_sellCatalogCategories.Count} categories"))
         {

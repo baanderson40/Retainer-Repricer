@@ -30,6 +30,15 @@ public unsafe sealed partial class Plugin
                 .ThenBy(entry => entry.IsHq).ToArray()
             : Array.Empty<TemporaryVendorEntry>();
 
+    internal IReadOnlyList<(ulong CharacterId, TemporaryVendorEntry Entry)> GetAllTemporaryVendorEntries()
+        => _temporaryVendorQueues
+            .OrderBy(pair => pair.Key)
+            .SelectMany(pair => pair.Value.Values
+                .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(entry => entry.IsHq)
+                .Select(entry => (pair.Key, entry)))
+            .ToArray();
+
     internal bool IsTemporaryVendorQueued(ulong cid, uint itemId, bool isHq)
         => _temporaryVendorQueues.TryGetValue(cid, out var queue) &&
             queue.ContainsKey(Configuration.MakeSellKey(itemId, isHq));

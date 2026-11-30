@@ -15,6 +15,7 @@ public sealed partial class ConfigWindow
     private static float VendorInputWidth => 220f * ImGuiHelpers.GlobalScale;
     private const int VendorPageSize = 200;
     private ItemBlocklistCatalog? _vendorCatalog;
+    private Dictionary<uint, ItemBlocklistCatalog.Entry>? _vendorItemsById;
     private readonly HashSet<string> _vendorCategories = new(StringComparer.OrdinalIgnoreCase);
     private string _vendorListName = string.Empty;
     private string _vendorRenameName = string.Empty;
@@ -40,6 +41,7 @@ public sealed partial class ConfigWindow
 
     private void DrawVendorPreviewTab()
     {
+        DrawTemporaryVendorQueue();
         _vendorCatalog ??= new ItemBlocklistCatalog();
         _config.VendorAllowlists ??= new(StringComparer.OrdinalIgnoreCase);
         if (_vendorSelectedCharacter == 0) _vendorSelectedCharacter = _plugin.CurrentCharacterId;
@@ -145,12 +147,16 @@ public sealed partial class ConfigWindow
         if (!string.Equals(_vendorRenameId, _vendorSelectedListId, StringComparison.Ordinal))
         {
             _vendorRenameId = _vendorSelectedListId;
-            _vendorRenameName = selected.Name;
+            _vendorRenameName = string.Empty;
         }
         ImGui.SetNextItemWidth(VendorInputWidth);
         ImGui.InputText("Rename", ref _vendorRenameName, 100);
         ImGui.SameLine();
-        if (ImGui.Button("Apply name") && _config.TryRenameVendorAllowlist(_vendorSelectedListId, _vendorRenameName)) _config.Save();
+        if (ImGui.Button("Apply name") && _config.TryRenameVendorAllowlist(_vendorSelectedListId, _vendorRenameName))
+        {
+            _config.Save();
+            _vendorRenameName = string.Empty;
+        }
         var maximumAllowed = GetVendorListThresholdCap(_vendorSelectedListId);
         if (selected.MaximumStackMarketValue > maximumAllowed)
         {
@@ -289,7 +295,7 @@ public sealed partial class ConfigWindow
             foreach (var item in filtered.Skip(_vendorPage * VendorPageSize).Take(VendorPageSize))
             {
                 ImGui.TableNextRow(); ImGui.PushID((int)item.Id);
-                var itemTargets = GetVendorTargets(new[] { item.Id }).ToList();
+                var itemTargets = GetVendorTargets(item).ToList();
                 var allowedCount = itemTargets.Count(target => list.ItemKeys.Contains(Configuration.MakeSellKey(target.ItemId, target.Hq)));
                 var isAllowed = itemTargets.Count > 0 && allowedCount == itemTargets.Count;
                 ImGui.TableSetColumnIndex(0);
@@ -340,13 +346,20 @@ public sealed partial class ConfigWindow
 
     private IEnumerable<VendorTarget> GetVendorTargets(IEnumerable<uint> ids)
     {
-        var items = _vendorCatalog!.Items.Where(item => item.NpcSalePrice > 0).ToDictionary(item => item.Id);
+        var itemsById = _vendorItemsById ??= _vendorCatalog!.Items.ToDictionary(item => item.Id);
         foreach (var id in ids)
         {
-            if (!items.TryGetValue(id, out var item)) continue;
-            if (!_vendorHqOnly) yield return new VendorTarget(id, false);
-            if (!_vendorNqOnly && item.CanBeHq) yield return new VendorTarget(id, true);
+            if (itemsById.TryGetValue(id, out var item))
+                foreach (var target in GetVendorTargets(item))
+                    yield return target;
         }
+    }
+
+    private IEnumerable<VendorTarget> GetVendorTargets(ItemBlocklistCatalog.Entry item)
+    {
+        if (item.NpcSalePrice <= 0) yield break;
+        if (!_vendorHqOnly) yield return new VendorTarget(item.Id, false);
+        if (!_vendorNqOnly && item.CanBeHq) yield return new VendorTarget(item.Id, true);
     }
 
     private string GetVendorQualityStatus(Configuration.VendorAllowlist list, ItemBlocklistCatalog.Entry item)

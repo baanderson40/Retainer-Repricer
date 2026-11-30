@@ -59,15 +59,8 @@ internal sealed class MinCountPopup : Window, IDisposable
 
     public override void PreDraw()
     {
-        RepricerUiStyle.Push();
         ApplyDynamicSizeConstraints();
         base.PreDraw();
-    }
-
-    public override void PostDraw()
-    {
-        base.PostDraw();
-        RepricerUiStyle.Pop();
     }
 
     public void Show(
@@ -120,7 +113,7 @@ internal sealed class MinCountPopup : Window, IDisposable
     private void DrawCenteredButtons()
     {
         const float buttonWidth = 100f;
-        const float buttonSpacing = 16f;
+        var buttonSpacing = ImGui.GetStyle().ItemSpacing.X;
 
         var region = ImGui.GetContentRegionAvail().X;
         var totalButtonWidth = (buttonWidth * 2) + buttonSpacing;
@@ -128,7 +121,6 @@ internal sealed class MinCountPopup : Window, IDisposable
 
         ImGui.Indent(indent);
 
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(buttonSpacing, ImGui.GetStyle().ItemSpacing.Y));
         if (ImGui.Button("Cancel", new Vector2(buttonWidth, 0)))
         {
             _pendingInputFocus = false;
@@ -141,8 +133,6 @@ internal sealed class MinCountPopup : Window, IDisposable
         {
             ConfirmAdd();
         }
-
-        ImGui.PopStyleVar();
 
         ImGui.Unindent(indent);
     }

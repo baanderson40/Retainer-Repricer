@@ -152,14 +152,18 @@ public sealed partial class ConfigWindow
         if (!string.Equals(_renameBlocklistId, _selectedBlocklistId, StringComparison.Ordinal))
         {
             _renameBlocklistId = _selectedBlocklistId;
-            _renameBlocklistName = selected.Name;
+            _renameBlocklistName = string.Empty;
         }
         ImGui.SetNextItemWidth(BlocklistInputWidth);
         ImGui.InputText("Rename", ref _renameBlocklistName, 100);
         ImGui.SameLine();
         if (ImGui.Button("Apply name") && _plugin.CanEditAutoListBlocklists)
         {
-            if (_config.TryRenameAutoListBlocklist(_selectedBlocklistId, _renameBlocklistName)) SaveConfig();
+            if (_config.TryRenameAutoListBlocklist(_selectedBlocklistId, _renameBlocklistName))
+            {
+                SaveConfig();
+                _renameBlocklistName = string.Empty;
+            }
             else Plugin.Log.Warning("[RR][Blocklists] List name is empty or already used.");
         }
         ImGui.TextDisabled($"{selected.ItemKeys.Select(key => (uint)(key >> 1)).Distinct().Count()} items • {selected.ItemKeys.Count} quality entries • used by {GetCharactersAssignedTo(_selectedBlocklistId).Count()} characters");
@@ -526,7 +530,7 @@ public sealed partial class ConfigWindow
             ImGui.TableSetupScrollFreeze(0, 1); ImGui.TableHeadersRow();
             foreach (var item in items.Skip(_vendorPage * VendorPageSize).Take(VendorPageSize))
             {
-                var itemTargets = GetVendorTargets(new[] { item.Id }).ToList();
+                var itemTargets = GetVendorTargets(item).ToList();
                 var membershipCount = itemTargets.Count(target => list.ItemKeys.Contains(Configuration.MakeSellKey(target.ItemId, target.Hq)));
                 var all = itemTargets.Count > 0 && membershipCount == itemTargets.Count;
                 var mixed = membershipCount > 0 && membershipCount < itemTargets.Count;

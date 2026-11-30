@@ -214,7 +214,4 @@ public sealed class DebugWindow : Window, IDisposable
         _inventoryItemId = Math.Clamp(_inventoryItemId, 0, int.MaxValue);
     }
 
-    public override void PreDraw() => RepricerUiStyle.Push();
-
-    public override void PostDraw() => RepricerUiStyle.Pop();
 }

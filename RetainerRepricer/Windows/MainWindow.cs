@@ -171,16 +171,12 @@ public sealed unsafe class MainWindow : Window, IDisposable
 
     public override void Draw()
     {
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(4, 3));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6, 4));
-
         DrawStartStopButton();
         ImGui.SameLine();
         DrawConfigButton();
         ImGui.SameLine();
         DrawRightAlignedStatusText();
 
-        ImGui.PopStyleVar(2);
     }
 
     private void DrawStartStopButton()

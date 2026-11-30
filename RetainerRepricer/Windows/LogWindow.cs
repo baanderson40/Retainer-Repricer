@@ -41,10 +41,6 @@ public sealed class LogWindow : Window, IDisposable
         DrawLogEntries();
     }
 
-    public override void PreDraw() => RepricerUiStyle.Push();
-
-    public override void PostDraw() => RepricerUiStyle.Pop();
-
     private void DrawToolbar()
     {
         if (ImGui.Button("Clear"))

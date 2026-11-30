@@ -108,10 +108,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     #region Draw
 
-    public override void PreDraw() => RepricerUiStyle.Push();
-
-    public override void PostDraw() => RepricerUiStyle.Pop();
-
     public override void Draw()
     {
         _plugin.TrySyncRetainersThrottled();
@@ -181,7 +177,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
         var currentCid = _sellListEditingCharacter;
         // Isolate active input and popup IDs when switching the editing target.
         ImGui.PushID($"sell_character_{currentCid}");
-        DrawTemporaryVendorQueue(currentCid);
         DrawSellListAddItems(currentCid);
         DrawSellListSearch();
 
@@ -238,13 +233,17 @@ public sealed partial class ConfigWindow : Window, IDisposable
     {
         ImGui.TextUnformatted("GENERAL & OVERLAY");
         DrawPluginSettings();
+        ImGui.Separator();
         ImGui.TextUnformatted("INVENTORY & LISTING");
         DrawPerRetainerToggle();
         DrawAutoPruneSettings();
+        ImGui.Separator();
         ImGui.TextUnformatted("PRICING");
         DrawPricingGateSettings();
+        ImGui.Separator();
         ImGui.TextUnformatted("AUTORETAINER");
         DrawAutoRetainerSettings();
+        ImGui.Separator();
         ImGui.TextUnformatted("DIAGNOSTICS");
         DrawAdvancedTabToggle();
         DrawOpenLogsButton();
@@ -496,10 +495,34 @@ public sealed partial class ConfigWindow : Window, IDisposable
             var dropdownHeight = ImGui.GetFrameHeight();
             var dropdownWidth = Math.Max(1f, ImGui.GetContentRegionAvail().X);
             ImGui.BeginDisabled(!perRetainerEnabled);
-            if (ImGui.Button($"{displayName}  ▼##caps_button", new System.Numerics.Vector2(dropdownWidth, dropdownHeight)))
+            if (ImGui.Button("##caps_button", new Vector2(dropdownWidth, dropdownHeight)))
                 ImGui.OpenPopup("##sell_item_caps");
+            var buttonMin = ImGui.GetItemRectMin();
+            var buttonMax = ImGui.GetItemRectMax();
+            var buttonStyle = ImGui.GetStyle();
+            var textColor = ImGui.GetColorU32(ImGuiCol.Text);
+            var arrow = "▼";
+            var arrowSize = ImGui.CalcTextSize(arrow);
+            var textSize = ImGui.CalcTextSize(displayName);
+            var arrowX = buttonMax.X - buttonStyle.FramePadding.X - arrowSize.X;
+            var textMin = new Vector2(buttonMin.X + buttonStyle.FramePadding.X, buttonMin.Y);
+            var textMax = new Vector2(
+                Math.Max(textMin.X, arrowX - buttonStyle.ItemInnerSpacing.X),
+                buttonMax.Y);
+            var drawList = ImGui.GetWindowDrawList();
+            drawList.PushClipRect(textMin, textMax, true);
+            drawList.AddText(
+                new Vector2(textMin.X, buttonMin.Y + (dropdownHeight - textSize.Y) * 0.5f),
+                textColor,
+                displayName);
+            drawList.PopClipRect();
+            drawList.AddText(
+                new Vector2(arrowX, buttonMin.Y + (dropdownHeight - arrowSize.Y) * 0.5f),
+                textColor,
+                arrow);
+            var buttonHovered = ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled);
             ImGui.EndDisabled();
-            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            if (buttonHovered)
                 TooltipHelper.Show(_config, perRetainerEnabled
                     ? $"{displayName}\nOpen per-retainer sell limits and stack sizes."
                     : $"{displayName}\nEnable per-retainer sell limits in Settings to edit this.");
@@ -623,20 +646,24 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void DrawRetainerCapEditor(Configuration.SellListEntry entry, System.Collections.Generic.IReadOnlyList<string> retainerNames, ulong currentCid)
     {
         ImGui.PushID($"retainer_caps_{entry.ItemId}_{(entry.IsHq ? 1 : 0)}");
-        ImGui.Indent();
         ImGui.Spacing();
 
         if (retainerNames.Count == 0)
         {
             ImGui.TextDisabled("Open the Retainer List to capture names.");
-            ImGui.Unindent();
             ImGui.PopID();
             return;
         }
 
         var stackCap = _plugin.GetStackSizeCap(entry.ItemId);
 
-        if (ImGui.BeginTable("##retainer_caps_table", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchSame))
+        if (ImGui.BeginTable(
+                "##retainer_caps_table",
+                3,
+                ImGuiTableFlags.RowBg |
+                ImGuiTableFlags.BordersInnerH |
+                ImGuiTableFlags.BordersOuter |
+                ImGuiTableFlags.SizingStretchSame))
         {
             ImGui.TableSetupColumn("Retainer", ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("Sell limit", ImGuiTableColumnFlags.WidthFixed, 75f);
@@ -718,7 +745,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
             ImGui.EndTable();
         }
 
-        ImGui.Unindent();
         ImGui.PopID();
     }
 
@@ -761,9 +787,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
         else
         {
-            for (var index = 0; index < characters.Count; index++)
+            var characterRows = characters.Select(data =>
             {
-                var data = characters[index];
                 var character = _config.GetCharacterSettings(data.CID, data.Name, data.World);
                 var names = data.RetainerData.Select(x => x.Name)
                     .Concat(_config.GetAllRetainerNames(data.CID))
@@ -771,31 +796,30 @@ public sealed partial class ConfigWindow : Window, IDisposable
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
                     .ToList();
+                return (Data: data, Settings: character, RetainerNames: names);
+            }).ToList();
+            var dropdownAnchors = new Dictionary<ulong, (string Id, Vector2 Position, float Width, float Height)>();
+            ulong? requestedDropdownCid = null;
 
-                ImGui.PushID(data.CID.ToString(CultureInfo.InvariantCulture));
-                var label = string.IsNullOrWhiteSpace(character.Name)
-                    ? $"Character {data.CID:X16}"
-                    : $"{character.Name}@{character.World}";
-                var open = false;
-                var openDropdownRequested = false;
-                var dropdownId = $"##character_settings_{data.CID}";
-                var dropdownPosition = System.Numerics.Vector2.Zero;
-                var dropdownWidth = 0f;
-                var dropdownHeight = 0f;
-                ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new System.Numerics.Vector2(10f, 2f));
-                ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new System.Numerics.Vector2(8f, 3f));
-                var headerTableOpen = ImGui.BeginTable("##character_header", 3, ImGuiTableFlags.NoSavedSettings);
-                if (headerTableOpen)
+            var style = ImGui.GetStyle();
+            var arrowWidth = ImGui.GetFrameHeight();
+            ImGui.PushFont(UiBuilder.IconFont);
+            var removeWidth = ImGui.CalcTextSize(FontAwesomeIcon.Trash.ToIconString()).X + style.FramePadding.X * 2;
+            ImGui.PopFont();
+            ImGui.PushStyleVar(ImGuiStyleVar.CellPadding,
+                new Vector2(style.CellPadding.X, 2f * ImGuiHelpers.GlobalScale));
+            if (ImGui.BeginTable("##character_headers", 3, ImGuiTableFlags.NoSavedSettings))
+            {
+                ImGui.TableSetupColumn("##move", ImGuiTableColumnFlags.WidthFixed, arrowWidth * 2 + style.ItemSpacing.X);
+                ImGui.TableSetupColumn("##name", ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableSetupColumn("##remove", ImGuiTableColumnFlags.WidthFixed, removeWidth);
+                for (var index = 0; index < characterRows.Count; index++)
                 {
-                    var style = ImGui.GetStyle();
-                    var arrowWidth = ImGui.GetFrameHeight();
-                    ImGui.PushFont(UiBuilder.IconFont);
-                    var removeWidth = ImGui.CalcTextSize(FontAwesomeIcon.Trash.ToIconString()).X + style.FramePadding.X * 2;
-                    ImGui.PopFont();
-                    ImGui.TableSetupColumn("##move", ImGuiTableColumnFlags.WidthFixed, arrowWidth * 2 + style.ItemSpacing.X);
-                    ImGui.TableSetupColumn("##name", ImGuiTableColumnFlags.WidthStretch);
-                    ImGui.TableSetupColumn("##remove", ImGuiTableColumnFlags.WidthFixed, removeWidth);
+                    var row = characterRows[index];
+                    var data = row.Data;
                     ImGui.TableNextRow();
+                    ImGui.PushID(data.CID.ToString(CultureInfo.InvariantCulture));
+
                     ImGui.TableSetColumnIndex(0);
                     ImGui.BeginDisabled(index == 0);
                     if (ImGui.ArrowButton("##up", ImGuiDir.Up))
@@ -804,7 +828,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
                     if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                         TooltipHelper.Show(_config, "Move character up (display order only).");
                     ImGui.SameLine();
-                    ImGui.BeginDisabled(index == characters.Count - 1);
+                    ImGui.BeginDisabled(index == characterRows.Count - 1);
                     if (ImGui.ArrowButton("##down", ImGuiDir.Down))
                         pendingMove = (data.CID, 1);
                     ImGui.EndDisabled();
@@ -812,100 +836,74 @@ public sealed partial class ConfigWindow : Window, IDisposable
                         TooltipHelper.Show(_config, "Move character down (display order only).");
 
                     ImGui.TableSetColumnIndex(1);
-                    dropdownPosition = ImGui.GetCursorScreenPos();
+                    var label = string.IsNullOrWhiteSpace(row.Settings.Name)
+                        ? $"Character {data.CID:X16}"
+                        : $"{row.Settings.Name}@{row.Settings.World}";
+                    var dropdownId = $"##character_settings_{data.CID}";
+                    var dropdownPosition = ImGui.GetCursorScreenPos();
                     var viewport = ImGui.GetMainViewport();
                     var workRight = viewport.WorkPos.X + viewport.WorkSize.X;
-                    dropdownWidth = Math.Max(120f * ImGuiHelpers.GlobalScale,
+                    var dropdownWidth = Math.Max(120f * ImGuiHelpers.GlobalScale,
                         Math.Min(ImGui.GetContentRegionAvail().X, workRight - dropdownPosition.X));
-                    dropdownHeight = ImGui.GetFrameHeight();
-                    if (ImGui.Button($"{label}  ▼##{dropdownId}", new System.Numerics.Vector2(dropdownWidth, dropdownHeight)))
-                        openDropdownRequested = true;
+                    var dropdownHeight = ImGui.GetFrameHeight();
+                    if (ImGui.Button("##character_dropdown_button", new Vector2(dropdownWidth, dropdownHeight)))
+                        requestedDropdownCid = data.CID;
+                    var buttonMin = ImGui.GetItemRectMin();
+                    var buttonMax = ImGui.GetItemRectMax();
+                    var buttonStyle = ImGui.GetStyle();
+                    var textColor = ImGui.GetColorU32(ImGuiCol.Text);
+                    var arrow = "▼";
+                    var arrowSize = ImGui.CalcTextSize(arrow);
+                    var textSize = ImGui.CalcTextSize(label);
+                    var arrowX = buttonMax.X - buttonStyle.FramePadding.X - arrowSize.X;
+                    var textMin = new Vector2(buttonMin.X + buttonStyle.FramePadding.X, buttonMin.Y);
+                    var textMax = new Vector2(
+                        Math.Max(textMin.X, arrowX - buttonStyle.ItemInnerSpacing.X),
+                        buttonMax.Y);
+                    var drawList = ImGui.GetWindowDrawList();
+                    drawList.PushClipRect(textMin, textMax, true);
+                    drawList.AddText(
+                        new Vector2(textMin.X, buttonMin.Y + (dropdownHeight - textSize.Y) * 0.5f),
+                        textColor,
+                        label);
+                    drawList.PopClipRect();
+                    drawList.AddText(
+                        new Vector2(arrowX, buttonMin.Y + (dropdownHeight - arrowSize.Y) * 0.5f),
+                        textColor,
+                        arrow);
                     if (ImGui.IsItemHovered())
                         TooltipHelper.Show(_config, label);
+                    dropdownAnchors[data.CID] = (dropdownId, dropdownPosition, dropdownWidth, dropdownHeight);
 
                     ImGui.TableSetColumnIndex(2);
                     DrawRemoveButton("character", data.CID, string.Empty,
                         () => pendingRemoval = (data.CID, false),
                         () => pendingRemoval = (data.CID, true), _plugin.IsRunning);
-                    ImGui.EndTable();
+                    ImGui.PopID();
                 }
-                ImGui.PopStyleVar(2);
+                ImGui.EndTable();
+            }
+            ImGui.PopStyleVar();
 
-                if (headerTableOpen)
+            if (requestedDropdownCid is { } requestedCid &&
+                dropdownAnchors.TryGetValue(requestedCid, out var requestedAnchor))
+            {
+                ImGui.PushID(requestedCid.ToString(CultureInfo.InvariantCulture));
+                ImGui.OpenPopup(requestedAnchor.Id);
+                ImGui.PopID();
+            }
+
+            foreach (var row in characterRows)
+            {
+                var cid = row.Data.CID;
+                if (!dropdownAnchors.TryGetValue(cid, out var anchor))
+                    continue;
+                ImGui.PushID(cid.ToString(CultureInfo.InvariantCulture));
+                if (BeginScreenFillingDropdownPopup(
+                        anchor.Id, anchor.Position, anchor.Width, anchor.Height,
+                        preferBelow: true, fitContentHeight: true))
                 {
-                    if (openDropdownRequested)
-                        ImGui.OpenPopup(dropdownId);
-                    open = BeginScreenFillingDropdownPopup(
-                        dropdownId, dropdownPosition, dropdownWidth, dropdownHeight,
-                        preferBelow: true, fitContentHeight: true);
-                }
-                if (open)
-                {
-                    ImGui.TextUnformatted("AUTOMATION");
-                    var processAfterAutoRetainer = character.ProcessAfterAutoRetainer;
-                    if (!_plugin.AutoRetainerAvailable)
-                        ImGui.BeginDisabled();
-                    if (ImGui.Checkbox("Process after AutoRetainer", ref processAfterAutoRetainer))
-                    {
-                        character.ProcessAfterAutoRetainer = processAfterAutoRetainer;
-                        SaveConfig();
-                    }
-                    if (!_plugin.AutoRetainerAvailable)
-                    {
-                        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                            TooltipHelper.Show(_config, "AutoRetainer is required for automatic post-processing.");
-                        ImGui.EndDisabled();
-                    }
-                    else if (ImGui.IsItemHovered())
-                    {
-                        TooltipHelper.Show(
-                            _config,
-                            "Run Retainer Repricer after AutoRetainer finishes its available retainers. " +
-                            "Near-due ventures can be grouped with this run using the AutoRetainer wait setting.");
-                    }
-
-                    DrawAutoListSettings(character);
-                    var returnLowValueListings = character.ReturnLowValueListingsToInventory;
-                    if (ImGui.Checkbox($"Return low-value listings to inventory##low-value-{data.CID}", ref returnLowValueListings))
-                    {
-                        character.ReturnLowValueListingsToInventory = returnLowValueListings;
-                        SaveConfig();
-                    }
-                    if (ImGui.IsItemHovered())
-                        TooltipHelper.Show(_config,
-                            "During repricing, return a listing to player inventory when its proposed stack value falls below this threshold.");
-
-                    if (returnLowValueListings)
-                    {
-                        var minimumListedStackValue = character.MinimumListedStackValueToKeep;
-                        ImGui.SetNextItemWidth(130f);
-                        if (ImGui.InputInt($"Minimum value##low-value-threshold-{data.CID}", ref minimumListedStackValue))
-                        {
-                            character.MinimumListedStackValueToKeep = Math.Clamp(minimumListedStackValue, 1, 999_999_999);
-                            SaveConfig();
-                        }
-                        if (ImGui.IsItemHovered())
-                            TooltipHelper.Show(_config,
-                                "A listing is returned only when final proposed unit price × listed quantity is below this value.");
-                    }
-                    ImGui.Separator();
-                    ImGui.TextUnformatted("ITEM RULES");
-                    var assignedBlocklists = character.AutoListBlocklistIds?.Count ?? 0;
-                    var effectiveBlocks = _config.GetEffectiveAutoListBlocklist(data.CID).Count;
-                    ImGui.TextWrapped($"Blocklists: {assignedBlocklists} assigned · {effectiveBlocks} effective items");
-                    if (ImGui.Button($"Manage##blocklists-{data.CID}", new System.Numerics.Vector2(-1f, 0f)))
-                        OpenBlocklistsForCharacter(data.CID);
-
-                    ImGui.Separator();
-                    ImGui.TextUnformatted("RETAINERS");
-                    if (names.Count == 0)
-                        ImGui.TextDisabled("No retainers are known for this character.");
-                    else
-                    {
-                        DrawRetainerBulkButtons(names, data.CID);
-                        ImGui.Spacing();
-                        DrawRetainerTable(names, data.CID);
-                    }
+                    DrawCharacterSettingsPopup(cid, row.Settings, row.RetainerNames);
                     ImGui.EndPopup();
                 }
                 ImGui.PopID();
@@ -928,6 +926,78 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         DrawBlacklistSection();
+    }
+
+    private void DrawCharacterSettingsPopup(
+        ulong cid,
+        Configuration.CharacterSettings character,
+        List<string> names)
+    {
+        ImGui.TextUnformatted("AUTOMATION");
+        var processAfterAutoRetainer = character.ProcessAfterAutoRetainer;
+        if (!_plugin.AutoRetainerAvailable)
+            ImGui.BeginDisabled();
+        if (ImGui.Checkbox("Process after AutoRetainer", ref processAfterAutoRetainer))
+        {
+            character.ProcessAfterAutoRetainer = processAfterAutoRetainer;
+            SaveConfig();
+        }
+        if (!_plugin.AutoRetainerAvailable)
+        {
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                TooltipHelper.Show(_config, "AutoRetainer is required for automatic post-processing.");
+            ImGui.EndDisabled();
+        }
+        else if (ImGui.IsItemHovered())
+        {
+            TooltipHelper.Show(
+                _config,
+                "Run Retainer Repricer after AutoRetainer finishes its available retainers. " +
+                "Near-due ventures can be grouped with this run using the AutoRetainer wait setting.");
+        }
+
+        DrawAutoListSettings(character);
+        var returnLowValueListings = character.ReturnLowValueListingsToInventory;
+        if (ImGui.Checkbox($"Return low-value listings to inventory##low-value-{cid}", ref returnLowValueListings))
+        {
+            character.ReturnLowValueListingsToInventory = returnLowValueListings;
+            SaveConfig();
+        }
+        if (ImGui.IsItemHovered())
+            TooltipHelper.Show(_config,
+                "During repricing, return a listing to player inventory when its proposed stack value falls below this threshold.");
+
+        if (returnLowValueListings)
+        {
+            var minimumListedStackValue = character.MinimumListedStackValueToKeep;
+            ImGui.SetNextItemWidth(130f);
+            if (ImGui.InputInt($"Minimum value##low-value-threshold-{cid}", ref minimumListedStackValue))
+            {
+                character.MinimumListedStackValueToKeep = Math.Clamp(minimumListedStackValue, 1, 999_999_999);
+                SaveConfig();
+            }
+            if (ImGui.IsItemHovered())
+                TooltipHelper.Show(_config,
+                    "A listing is returned only when final proposed unit price × listed quantity is below this value.");
+        }
+        ImGui.Separator();
+        ImGui.TextUnformatted("ITEM RULES");
+        var assignedBlocklists = character.AutoListBlocklistIds?.Count ?? 0;
+        var effectiveBlocks = _config.GetEffectiveAutoListBlocklist(cid).Count;
+        ImGui.TextWrapped($"Blocklists: {assignedBlocklists} assigned · {effectiveBlocks} effective items");
+        if (ImGui.Button($"Manage##blocklists-{cid}", new Vector2(-1f, 0f)))
+            OpenBlocklistsForCharacter(cid);
+
+        ImGui.Separator();
+        ImGui.TextUnformatted("RETAINERS");
+        if (names.Count == 0)
+            ImGui.TextDisabled("No retainers are known for this character.");
+        else
+        {
+            DrawRetainerBulkButtons(names, cid);
+            ImGui.Spacing();
+            DrawRetainerTable(names, cid);
+        }
     }
 
     private void DrawAutoListSettings(Configuration.CharacterSettings character)
@@ -1279,8 +1349,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
             );
         }
 
-        ImGui.Spacing();
-
         // Overlay toggle is separate from PluginEnabled, but PluginEnabled still gates display.
         var overlayEnabled = _config.OverlayEnabled;
         if (ImGui.Checkbox("Enable overlay window", ref overlayEnabled))
@@ -1297,8 +1365,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
             );
         }
 
-        ImGui.Spacing();
-
         var showContextPopup = _config.EnableContextMenuPopup;
         if (ImGui.Checkbox("Show context menu add popup", ref showContextPopup))
         {
@@ -1314,15 +1380,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
             );
         }
 
-        ImGui.Spacing();
-
         DrawContextMenuQuickAddModifierSetting();
-
-        ImGui.Spacing();
-
         DrawContextMenuQuickListModifierSetting();
-
-        ImGui.Spacing();
 
         var showTooltips = _config.ShowTooltips;
         if (ImGui.Checkbox("Show UI tooltips", ref showTooltips))
@@ -1335,8 +1394,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
         {
             TooltipHelper.Show(_config, "Turns off all tooltip popups.");
         }
-
-        ImGui.Spacing();
 
         var closeRetainerList = _config.CloseRetainerListAddon;
         if (ImGui.Checkbox("Close Retainer List when finished", ref closeRetainerList))
@@ -1353,7 +1410,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
             );
         }
 
-        ImGui.Spacing();
     }
 
     private void DrawContextMenuQuickAddModifierSetting()
@@ -1452,7 +1508,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
             TooltipHelper.Show(_config, "Expand each Sell List row to set per-retainer limits.");
         }
 
-        ImGui.Spacing();
     }
 
     private void DrawOverlayOffsetSettings()
@@ -1480,13 +1535,9 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawPricingGateSettings()
     {
-        ImGui.Separator();
-        ImGui.Spacing();
         ImGui.TextUnformatted("Universalis smart pricing");
         if (ImGui.IsItemHovered())
-        {
             TooltipHelper.Show(_config, "Requires Universalis data to guard repricing and handle empty boards.");
-        }
 
         var useUniversalis = _config.UseUniversalisApi;
         if (ImGui.Checkbox("Fetch Universalis averages", ref useUniversalis))
@@ -1554,13 +1605,10 @@ public sealed partial class ConfigWindow : Window, IDisposable
             TooltipHelper.Show(_config, "When enabled, the sell list is trimmed before smart sort or a run begins.");
         }
 
-        ImGui.Spacing();
     }
 
     private void DrawAutoRetainerSettings()
     {
-        ImGui.Separator();
-        ImGui.Spacing();
         ImGui.TextUnformatted("AutoRetainer");
 
         var nearVentureWaitMinutes = Math.Clamp(_config.AutoRetainerNearVentureWaitMinutes, 0, 30);
@@ -1585,14 +1633,10 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 "then run one combined repricing pass. Retainers outside this window run in a later pass.");
         }
 
-        ImGui.Spacing();
     }
 
     private void DrawAdvancedTabToggle()
     {
-        ImGui.Separator();
-        ImGui.Spacing();
-
         var showAdvanced = _config.ShowAdvancedSettingsTab;
         if (ImGui.Checkbox("Show advanced settings tab (expert)", ref showAdvanced))
         {
@@ -1608,16 +1652,16 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedOverlaySection()
     {
-        ImGui.TextUnformatted("Overlay positioning");
         ImGui.Separator();
+        ImGui.TextUnformatted("Overlay positioning");
         ImGui.Spacing();
         DrawOverlayOffsetSettings();
     }
 
     private void DrawAdvancedPricingSection()
     {
-        ImGui.TextUnformatted("Pricing aggression");
         ImGui.Separator();
+        ImGui.TextUnformatted("Pricing aggression");
         ImGui.Spacing();
 
         var undercut = _config.UndercutAmount;
@@ -1688,8 +1732,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedSmartSortSection()
     {
-        ImGui.TextUnformatted("Smart sort tuning");
         ImGui.Separator();
+        ImGui.TextUnformatted("Smart sort tuning");
         ImGui.Spacing();
 
         if (!_config.EnableUniversalisSmartSort)
@@ -1792,8 +1836,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedAutomationSection()
     {
-        ImGui.TextUnformatted("Automation pacing");
         ImGui.Separator();
+        ImGui.TextUnformatted("Automation pacing");
         ImGui.Spacing();
 
         DrawSecondsSlider(
@@ -1831,8 +1875,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedMarketTimingSection()
     {
-        ImGui.TextUnformatted("Market board timing");
         ImGui.Separator();
+        ImGui.TextUnformatted("Market board timing");
         ImGui.Spacing();
 
         DrawSecondsSlider(
@@ -1889,8 +1933,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedHqTimingSection()
     {
-        ImGui.TextUnformatted("HQ filter timing");
         ImGui.Separator();
+        ImGui.TextUnformatted("HQ filter timing");
         ImGui.Spacing();
 
         DrawSecondsSlider(

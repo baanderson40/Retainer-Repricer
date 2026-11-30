@@ -148,14 +148,18 @@ public sealed partial class ConfigWindow
             if (!string.Equals(_renameBlocklistId, _selectedBlocklistId, StringComparison.Ordinal))
             {
                 _renameBlocklistId = _selectedBlocklistId;
-                _renameBlocklistName = selected.Name;
+                _renameBlocklistName = string.Empty;
             }
             ImGui.SetNextItemWidth(BlocklistInputWidth);
             ImGui.InputText("Rename", ref _renameBlocklistName, 100);
             ImGui.SameLine();
             if (ImGui.Button("Apply name") && _plugin.CanEditAutoListBlocklists)
             {
-                if (_config.TryRenameAutoListBlocklist(_selectedBlocklistId, _renameBlocklistName)) SaveConfig();
+                if (_config.TryRenameAutoListBlocklist(_selectedBlocklistId, _renameBlocklistName))
+                {
+                    SaveConfig();
+                    _renameBlocklistName = string.Empty;
+                }
                 else Plugin.Log.Warning("[RR][Blocklists] List name is empty or already used.");
             }
             ImGui.TextDisabled($"{selected.ItemKeys.Select(key => (uint)(key >> 1)).Distinct().Count()} items • {selected.ItemKeys.Count} quality entries • used by {GetCharactersAssignedTo(_selectedBlocklistId).Count()} characters");
