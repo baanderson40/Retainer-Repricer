@@ -57,9 +57,11 @@ public sealed partial class ConfigWindow
         {
             foreach (var data in characters)
             {
-                var label = string.IsNullOrWhiteSpace(data.Name)
-                    ? GetCharacterDisplayName(data.CID, _config.Characters.GetValueOrDefault(data.CID))
-                    : $"{data.Name}@{data.World}";
+                var label = GetCharacterDisplayName(
+                    data.CID,
+                    _config.Characters.GetValueOrDefault(data.CID),
+                    data.Name,
+                    data.World);
                 if (ImGui.Selectable($"{label}##{data.CID}", data.CID == _sellListEditingCharacter))
                 {
                     _config.GetCharacterSettings(data.CID, data.Name, data.World);

@@ -71,6 +71,9 @@ public sealed class Configuration : IPluginConfiguration
     // Controls whether ImGui tooltips are shown while hovering configuration controls.
     public bool ShowTooltips { get; set; } = true;
 
+    // Randomizes character, retainer, and world labels shown only in the plugin UI.
+    public bool RandomizeDisplayNames { get; set; }
+
     // Shows the Min Count popup when adding via context menu; when off, items add instantly with defaults.
     public bool EnableContextMenuPopup { get; set; } = true;
 

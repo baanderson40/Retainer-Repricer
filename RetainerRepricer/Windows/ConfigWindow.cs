@@ -12,6 +12,7 @@ using ECommons.DalamudServices;
 using FFXIVClientStructs.FFXIV.Common.Lua;
 using AutoRetainerAPI.Configuration;
 using ItemSheet = Lumina.Excel.Sheets.Item;
+using WorldSheet = Lumina.Excel.Sheets.World;
 
 using RetainerRepricer.Ui;
 
@@ -26,6 +27,9 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private readonly Plugin _plugin;
     private readonly Configuration _config;
+    private readonly DisplayNameAliases _displayNameAliases = new();
+    private readonly Dictionary<string, uint> _worldIdsByName = new(StringComparer.OrdinalIgnoreCase);
+    private bool _displayNameAliasesPrimed;
 
     #endregion
 
@@ -679,7 +683,9 @@ public sealed partial class ConfigWindow : Window, IDisposable
             for (var i = 0; i < retainerNames.Count; i++)
             {
                 var name = retainerNames[i];
-                var label = string.IsNullOrWhiteSpace(name) ? "(Unknown retainer)" : name;
+                var label = string.IsNullOrWhiteSpace(name)
+                    ? "(Unknown retainer)"
+                    : GetRetainerDisplayName(currentCid, name);
                 ImGui.TableNextRow();
                 ImGui.TableSetColumnIndex(0);
                 ImGui.TextUnformatted(label);
@@ -836,9 +842,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
                         TooltipHelper.Show(_config, "Move character down (display order only).");
 
                     ImGui.TableSetColumnIndex(1);
-                    var label = string.IsNullOrWhiteSpace(row.Settings.Name)
-                        ? $"Character {data.CID:X16}"
-                        : $"{row.Settings.Name}@{row.Settings.World}";
+                    var label = GetCharacterDisplayName(data.CID, row.Settings, data.Name, data.World);
                     var dropdownId = $"##character_settings_{data.CID}";
                     var dropdownPosition = ImGui.GetCursorScreenPos();
                     var viewport = ImGui.GetMainViewport();
@@ -1126,7 +1130,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             if (string.IsNullOrWhiteSpace(name))
                 ImGui.TextDisabled("(Unknown retainer)");
             else
-                ImGui.TextUnformatted(name);
+                ImGui.TextUnformatted(GetRetainerDisplayName(cid, name));
 
             ImGui.TableSetColumnIndex(2);
             var allowReprice = behavior.AllowReprice;
@@ -1213,7 +1217,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             {
                 hasEntries = true;
                 var settings = _config.GetCharacterSettings(cid);
-                ImGui.BulletText(string.IsNullOrWhiteSpace(settings.Name) ? cid.ToString("X16") : settings.Name);
+                ImGui.BulletText(GetCharacterDisplayName(cid, settings));
                 ImGui.SameLine();
                 DrawUnblacklistButton($"character_{cid}", () =>
                 {
@@ -1233,7 +1237,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 if (split <= 0) continue;
                 if (!ulong.TryParse(key[..split], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var cid)) continue;
                 var settings = _config.GetCharacterSettings(cid);
-                var label = $"{settings.Name} / {key[(split + 1)..]}";
+                var retainerName = key[(split + 1)..];
+                var label = $"{GetCharacterDisplayName(cid, settings)} / {GetRetainerDisplayName(cid, retainerName)}";
                 ImGui.BulletText(label);
                 ImGui.SameLine();
                 DrawUnblacklistButton($"retainer_{key}", () =>
@@ -1248,16 +1253,84 @@ public sealed partial class ConfigWindow : Window, IDisposable
             ImGui.TextDisabled("No blacklisted characters or retainers.");
     }
 
-    private static string GetCharacterDisplayName(ulong cid, Configuration.CharacterSettings? settings)
+    private string GetCharacterDisplayName(
+        ulong cid,
+        Configuration.CharacterSettings? settings,
+        string? fallbackName = null,
+        string? fallbackWorld = null)
     {
-        if (settings is not null && !string.IsNullOrWhiteSpace(settings.Name))
+        var originalName = !string.IsNullOrWhiteSpace(settings?.Name)
+            ? settings.Name
+            : !string.IsNullOrWhiteSpace(fallbackName) ? fallbackName : cid.ToString("X16");
+        var originalWorld = !string.IsNullOrWhiteSpace(settings?.World)
+            ? settings.World
+            : fallbackWorld;
+        if (!_config.RandomizeDisplayNames)
+            return string.IsNullOrWhiteSpace(originalWorld) ? originalName : $"{originalName}@{originalWorld}";
+
+        PrimeDisplayNameAliases();
+        var alias = _displayNameAliases.GetCharacterAlias(cid, originalName);
+        return string.IsNullOrWhiteSpace(originalWorld)
+            ? alias
+            : $"{alias}@{_displayNameAliases.GetWorldAlias(originalWorld, GetWorldRowId(originalWorld))}";
+    }
+
+    private string GetRetainerDisplayName(ulong cid, string originalName)
+    {
+        if (string.IsNullOrWhiteSpace(originalName) || !_config.RandomizeDisplayNames)
+            return originalName;
+
+        PrimeDisplayNameAliases();
+        return _displayNameAliases.GetRetainerAlias(cid, originalName);
+    }
+
+    private void PrimeDisplayNameAliases()
+    {
+        if (_displayNameAliasesPrimed)
+            return;
+
+        foreach (var data in _plugin.GetAutoRetainerCharacters())
         {
-            return string.IsNullOrWhiteSpace(settings.World)
-                ? settings.Name
-                : $"{settings.Name}@{settings.World}";
+            _displayNameAliases.RegisterRealName(data.Name);
+            _displayNameAliases.RegisterRealName(data.World);
+            foreach (var retainer in data.RetainerData)
+                _displayNameAliases.RegisterRealName(retainer?.Name);
         }
 
-        return cid.ToString("X16");
+        foreach (var (cid, settings) in _config.Characters)
+        {
+            if (settings is null)
+                continue;
+
+            _displayNameAliases.RegisterRealName(settings.Name);
+            _displayNameAliases.RegisterRealName(settings.World);
+            foreach (var retainerName in _config.GetAllRetainerNames(cid))
+                _displayNameAliases.RegisterRealName(retainerName);
+        }
+
+        _displayNameAliasesPrimed = true;
+    }
+
+    private uint GetWorldRowId(string worldName)
+    {
+        if (_worldIdsByName.TryGetValue(worldName, out var cachedId))
+            return cachedId;
+
+        var worldId = 0u;
+        var worldSheet = Svc.Data.GetExcelSheet<WorldSheet>();
+        if (worldSheet is not null)
+        {
+            foreach (var row in worldSheet)
+            {
+                if (!string.Equals(row.Name.ToString().Trim(), worldName.Trim(), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                worldId = row.RowId;
+                break;
+            }
+        }
+
+        _worldIdsByName[worldName] = worldId;
+        return worldId;
     }
 
     private void DrawUnblacklistButton(string id, Action restore, string label = "Unblacklist")
@@ -1364,6 +1437,16 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 "Shows an overlay on the retainer list."
             );
         }
+
+        var randomizeDisplayNames = _config.RandomizeDisplayNames;
+        if (ImGui.Checkbox("Randomize character, retainer, and world names", ref randomizeDisplayNames))
+        {
+            _config.RandomizeDisplayNames = randomizeDisplayNames;
+            SaveConfig();
+        }
+        if (ImGui.IsItemHovered())
+            TooltipHelper.Show(_config,
+                "Use session-only aliases in Retainer Repricer UI. Logs, diagnostics, saved names, and game UI are unchanged. Aliases refresh when the plugin reloads.");
 
         var showContextPopup = _config.EnableContextMenuPopup;
         if (ImGui.Checkbox("Show context menu add popup", ref showContextPopup))
