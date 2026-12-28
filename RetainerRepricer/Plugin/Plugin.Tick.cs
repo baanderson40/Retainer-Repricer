@@ -95,6 +95,13 @@ public unsafe sealed partial class Plugin
                     _currentRetainerRowIndex = entry.RowIndex;
                     _currentRetainerName = entry.Name ?? string.Empty;
 
+                    if (ShouldSkipEmptyRetainer(Configuration.NormalizeRetainerName(_currentRetainerName), out var skipReason))
+                    {
+                        Log.Information($"[RR] Skipping retainer {_retainerRowPos + 1}/{_retainerRowOrder.Count}: {skipReason}.");
+                        _lastActionUtc = now;
+                        return;
+                    }
+
                     Log.Information($"[RR] Opening retainer {_retainerRowPos + 1}/{_retainerRowOrder.Count}");
 
                     TryClickRetainerListEntry(_currentRetainerRowIndex);
@@ -735,6 +742,14 @@ public unsafe sealed partial class Plugin
 
                     ResetUniversalisGateState();
 
+                    // Independent expected item for market-proxy validation (0 disables the proxy path).
+                    uint proxyItemId = 0;
+                    if (!_processingListedItem)
+                        proxyItemId = _currentSellItemId;
+                    else if (_uiReader.TryResolveRetainerMarketListingForEditor(out var proxyListing, out _, out _))
+                        proxyItemId = proxyListing.ItemId;
+                    ResetMarketProxyState(proxyItemId);
+
                     Log.Information($"[RR] Sell capture: item='{name}' currentPrice={priceOpt.Value}");
 
                     if (_processingListedItem)
@@ -834,6 +849,7 @@ public unsafe sealed partial class Plugin
 
                     _lastMbQueryUtc = now;
                     new AddonMaster.RetainerSell(addon.Address).ComparePrices();
+                    _proxyFresh = true;
 
                     _isrOpenedUtc = DateTime.MinValue;
                     _isrNoItemsConfirm = 0;
@@ -1184,6 +1200,12 @@ public unsafe sealed partial class Plugin
                         _universalisPriceFloor = null;
                     }
 
+                    if (ShouldWaitForMarketProxy(now))
+                    {
+                        _lastActionUtc = now;
+                        return;
+                    }
+
                     if (!TryPickReferenceListing(out var lowestPrice, out var lowestSeller, out var usedUniversalisFallback))
                     {
                         // If this is an HQ item and we didn't see HQ in the first page,
@@ -1223,7 +1245,7 @@ public unsafe sealed partial class Plugin
                         return;
                     }
 
-                    if (_currentIsHq && usedUniversalisFallback && !_isrHqFilterFallbackTried)
+                    if (_currentIsHq && usedUniversalisFallback && !_isrHqFilterFallbackTried && !_proxyHqLoaded)
                     {
                         if (!IsAnyHqVisibleInFirstPage())
                         {

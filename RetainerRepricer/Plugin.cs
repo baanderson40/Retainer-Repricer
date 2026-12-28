@@ -1022,6 +1022,33 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
 
         if (_currentIsHq)
         {
+            if (_proxySnapshot != null)
+            {
+                if (TryPickHqFromProxy(gateFloor, out var proxyPrice, out var proxySeller))
+                {
+                    lowestPrice = proxyPrice;
+                    lowestSeller = proxySeller;
+                    return true;
+                }
+
+                if (_proxyHqLoaded && gateFloor.HasValue && !_proxyOwnershipUnknown)
+                {
+                    // HQ listings exist but all are below the floor: use the Universalis fallback.
+                    lowestPrice = ResolveUniversalisFallbackPrice(gateFloor.Value, out var proxyFallbackSeller);
+                    lowestSeller = proxyFallbackSeller;
+                    usedUniversalisFallback = true;
+                    Log.Information($"[RR][Gate] All loaded HQ listings below floor {gateFloor.Value}; using fallback {lowestPrice}.");
+                    return true;
+                }
+            }
+
+            if (TryPickHqFromBackingRows(gateFloor, out var backingPrice, out var backingSeller))
+            {
+                lowestPrice = backingPrice;
+                lowestSeller = backingSeller;
+                return true;
+            }
+
             var max = Math.Min(count, 10);
             for (int i = 0; i < max; i++)
             {

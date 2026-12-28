@@ -14,6 +14,7 @@ using RetainerRepricer.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Client.UI.Info;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
 using Lumina.Excel.Sheets;
@@ -300,6 +301,193 @@ internal sealed unsafe class UiReader
         var compNode = (AtkComponentNode*)n;
         var comp = compNode->Component;
         return comp != null ? (AtkComponentList*)comp : null;
+    }
+
+    public enum MarketProxyState
+    {
+        Unavailable,
+        Loading,
+        Ready,
+    }
+
+    public readonly record struct MarketProxyListing(ulong ListingId, ulong RetainerId, int UnitPrice, bool IsHq);
+
+    /// <summary>
+    /// Reads loaded market listings (up to 100) from the client's ItemSearch info proxy, independent of rendered rows.
+    /// Returns Ready only when the data is complete, matches the expected item and agrees with the unfiltered list's row count.
+    /// </summary>
+    public MarketProxyState TryReadMarketProxy(uint expectedItemId, out List<MarketProxyListing> listings, out string reason)
+    {
+        listings = new List<MarketProxyListing>();
+        reason = string.Empty;
+        if (expectedItemId == 0)
+        {
+            reason = "no expected item id";
+            return MarketProxyState.Unavailable;
+        }
+
+        var addonRef = _gui.GetAddonByName("ItemSearchResult", 1);
+        if (addonRef.IsNull || !addonRef.IsVisible)
+        {
+            reason = "ItemSearchResult missing or hidden";
+            return MarketProxyState.Unavailable;
+        }
+
+        var addon = (AddonItemSearchResult*)addonRef.Address;
+        if (addon == null || addon->Results == null)
+        {
+            reason = "addon or Results list null";
+            return MarketProxyState.Unavailable;
+        }
+
+        var info = InfoModule.Instance();
+        if (info == null)
+        {
+            reason = "InfoModule null";
+            return MarketProxyState.Unavailable;
+        }
+
+        var search = (InfoProxyItemSearch*)info->GetInfoProxyById(InfoProxyId.ItemSearch);
+        if (search == null)
+        {
+            reason = "ItemSearch proxy null";
+            return MarketProxyState.Unavailable;
+        }
+
+        var agentModule = AgentModule.Instance();
+        var searchAgent = agentModule == null ? null : (AgentItemSearch*)agentModule->GetAgentByInternalId(AgentId.ItemSearch);
+        var agentItemId = searchAgent == null ? 0u : searchAgent->ResultItemId;
+        var reported = (int)Math.Min(search->ListingCount, 100u);
+        var logicalRows = addon->Results->GetItemCount();
+        var state = $"expected={expectedItemId} proxyItem={search->SearchItemId} agentItem={agentItemId} " +
+                    $"waiting={search->WaitingForListings} proxyCount={search->ListingCount} logicalRows={logicalRows}";
+
+        // WaitingForListings stays set during Compare Prices in practice, so it is logged but not used as a gate.
+        // Item identity, count agreement and full row validation below decide readiness.
+        if (search->SearchItemId != expectedItemId)
+        {
+            reason = $"proxy item mismatch; {state}";
+            return MarketProxyState.Loading;
+        }
+
+        // Second, independent identity check from the item search agent (ignored when unset).
+        if (agentItemId != 0 && agentItemId != expectedItemId)
+        {
+            reason = $"agent item mismatch; {state}";
+            return MarketProxyState.Loading;
+        }
+
+        if (reported <= 0)
+        {
+            reason = $"proxy count zero; {state}";
+            return MarketProxyState.Loading;
+        }
+
+        // The unfiltered list must have loaded every proxy entry.
+        if (logicalRows != reported)
+        {
+            reason = $"row count mismatch; {state}";
+            return MarketProxyState.Loading;
+        }
+
+        var buffer = (MarketBoardListing*)((byte*)search + 0x30);
+        for (var i = 0; i < reported; i++)
+        {
+            var row = buffer[i];
+            if (row.ListingId == 0 || row.ItemId != expectedItemId || row.Quantity == 0 ||
+                row.UnitPrice == 0 || row.UnitPrice > int.MaxValue)
+            {
+                reason = $"invalid row {i} (listing={row.ListingId} item={row.ItemId} qty={row.Quantity} price={row.UnitPrice}); {state}";
+                listings.Clear();
+                return MarketProxyState.Loading;
+            }
+
+            listings.Add(new MarketProxyListing(row.ListingId, row.RetainerId, (int)row.UnitPrice, row.IsHqItem));
+        }
+
+        reason = state;
+        return MarketProxyState.Ready;
+    }
+
+    public readonly record struct MarketBackingRow(int UnitPrice, int Quantity, string Retainer, bool IsHq);
+
+    /// <summary>
+    /// Reads the result addon's backing rows (all logical rows, reflects the active filter).
+    /// Returns false unless the row count agrees with the logical list and every row parses.
+    /// </summary>
+    public bool TryReadMarketBackingRows(out List<MarketBackingRow> rows)
+    {
+        rows = new List<MarketBackingRow>();
+        var addonRef = _gui.GetAddonByName("ItemSearchResult", 1);
+        if (addonRef.IsNull || !addonRef.IsVisible)
+            return false;
+
+        var addon = (AddonItemSearchResult*)addonRef.Address;
+        if (addon == null || addon->Results == null || addon->ListItems == null)
+            return false;
+
+        var count = addon->ListItemsCount;
+        if (count <= 0 || count > 100 || addon->Results->GetItemCount() != count)
+            return false;
+
+        for (var i = 0; i < count; i++)
+        {
+            var item = addon->ListItems[i];
+            var price = ParseGil(item.Price.ToString());
+            var qty = ParseGil(item.Quantity.ToString());
+            if (price is not > 0 || qty is not > 0)
+            {
+                rows.Clear();
+                return false;
+            }
+
+            rows.Add(new MarketBackingRow(price.Value, qty.Value,
+                item.Retainer.ToString().Trim('\'', ' '), item.IsHq));
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves the open sell editor's market slot from AgentRetainer, validated against the market snapshot.
+    /// </summary>
+    public bool TryGetEditorMarketSlot(out int slot)
+    {
+        slot = -1;
+        var module = AgentModule.Instance();
+        var agent = module == null ? null : (AgentRetainer*)module->GetAgentByInternalId(AgentId.Retainer);
+        if (agent == null || agent->SellItemInventoryType != InventoryType.RetainerMarket)
+            return false;
+
+        var candidate = agent->SellItemInventorySlot;
+        if (candidate < 0 || candidate >= 20)
+            return false;
+
+        slot = candidate;
+        return true;
+    }
+
+    /// <summary>Returns the names of the current character's retainers keyed by retainer ID.</summary>
+    public Dictionary<ulong, string> GetOwnRetainerNamesById()
+    {
+        var result = new Dictionary<ulong, string>();
+        var manager = RetainerManager.Instance();
+        if (manager == null || !manager->IsReady)
+            return result;
+
+        var count = manager->GetRetainerCount();
+        for (uint i = 0; i < count; i++)
+        {
+            var retainer = manager->GetRetainerBySortedIndex(i);
+            if (retainer == null || retainer->RetainerId == 0)
+                continue;
+
+            var name = retainer->NameString.ToString().Trim();
+            if (name.Length > 0)
+                result[retainer->RetainerId] = name;
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -909,6 +1097,36 @@ internal sealed unsafe class UiReader
         return inventorySlot != null;
     }
 
+    /// <summary>
+    /// Returns the native active-listing count for a retainer matched by unique normalized name in the ready roster,
+    /// or null when the roster is not ready, the match is missing/ambiguous, or the count is out of range.
+    /// </summary>
+    public int? GetRetainerListedCountByName(string normalizedName)
+    {
+        var manager = RetainerManager.Instance();
+        if (manager == null || !manager->IsReady || string.IsNullOrWhiteSpace(normalizedName))
+            return null;
+
+        var matches = 0;
+        int? found = null;
+        var count = manager->GetRetainerCount();
+        for (uint i = 0; i < count; i++)
+        {
+            var retainer = manager->GetRetainerBySortedIndex(i);
+            if (retainer == null || retainer->RetainerId == 0)
+                continue;
+
+            var name = RetainerRepricer.Configuration.NormalizeRetainerName(retainer->NameString.ToString().Trim());
+            if (!string.Equals(name, normalizedName, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            matches++;
+            found = retainer->MarketItemCount <= 20 ? retainer->MarketItemCount : null;
+        }
+
+        return matches == 1 ? found : null;
+    }
+
     public bool TryGetActiveRetainer(out ulong retainerId, out string name)
     {
         retainerId = 0;
@@ -1171,6 +1389,25 @@ internal sealed unsafe class UiReader
         {
             diagnostic = $"RetainerMarket snapshot unavailable; editor name='{actualName}' HQ={actualHq} price={actualPrice} qty={actualQuantity}";
             return false;
+        }
+
+        // Prefer the agent's slot when it agrees with every editor field; otherwise use the unique-match resolver.
+        if (TryGetEditorMarketSlot(out var agentSlot))
+        {
+            var byAgent = listingSnapshot.Where(listing => listing.Slot == agentSlot).ToArray();
+            var agentName = byAgent.Length == 1
+                ? Svc.Data.GetExcelSheet<Item>()?.GetRowOrDefault(byAgent[0].ItemId)?.Name.ToString().Trim()
+                : null;
+            if (byAgent.Length == 1 && byAgent[0].IsHq == actualHq &&
+                byAgent[0].UnitPrice == actualPrice.Value && byAgent[0].Quantity == actualQuantity &&
+                !string.IsNullOrWhiteSpace(agentName) &&
+                (string.Equals(agentName, actualName, StringComparison.OrdinalIgnoreCase) ||
+                 agentName.StartsWith(actualName, StringComparison.OrdinalIgnoreCase)))
+            {
+                resolvedListing = byAgent[0];
+                diagnostic = $"editor identity from agent slot={agentSlot} item={resolvedListing.ItemId} HQ={actualHq} qty={actualQuantity} price={actualPrice}";
+                return true;
+            }
         }
 
         var itemSheet = Svc.Data.GetExcelSheet<Item>();
