@@ -8,12 +8,13 @@ using Dalamud.Interface.Utility;
 namespace RetainerRepricer.Windows;
 
 /// <summary>
-/// Retainer Repricer window themes. Every theme shares the compact rounded layout; only
-/// Emerald &amp; Gold replaces Dalamud's colours. Push in <c>PreDraw</c>, pop in <c>PostDraw</c>.
+/// Retainer Repricer window themes. Every theme shares the compact rounded layout; only the
+/// RR palettes (Emerald &amp; Gold, Ivory &amp; Emerald) replace Dalamud's colours. Push in <c>PreDraw</c>, pop in <c>PostDraw</c>.
 /// </summary>
 internal sealed class RrTheme
 {
     internal const string EmeraldGoldId = "emerald-gold";
+    internal const string IvoryEmeraldId = "ivory-emerald";
     internal const string DalamudId = "dalamud";
 
     // Palette taken from the plugin icon: emerald surfaces, satin gold trim, jade highlights, ivory text.
@@ -23,16 +24,34 @@ internal sealed class RrTheme
         Text: 0xF2E8D1, Dim: 0xB0B9A9, Gold: 0xD8AD5B, Jade: 0x62C9A2,
         Warn: 0xE0A440, Bad: 0xC9654E, TabSelected: 0x5C4A22,
         Control: 0x223A30, ControlHover: 0x2B4A3D, ControlActive: 0x34584A,
-        TableHeader: 0x263D33));
+        TableHeader: 0x263D33,
+        TitleBg: 0x14241E, TitleActive: 0x2F5244, ScrollGrab: 0x2C4239, Knob: 0xF2E8D1));
+
+    // Light variant: warm ivory surfaces and emerald text. Accents are deeper than the dark theme's so
+    // gold headings and pill text keep their contrast on cream; large surfaces stay pale (ImGui draws
+    // title text in the shared text colour, so an emerald title bar would hide it).
+    internal static readonly RrTheme IvoryEmerald = new(IvoryEmeraldId, "Ivory & Emerald", new Palette(
+        Background: 0xF4EEE1, Surface: 0xFFFBF2, Hover: 0xE8DFCB, Active: 0xDED2B7,
+        Header: 0xFBF6EA, Border: 0xC7B993, Line: 0xE3D9C3,
+        Text: 0x1C2C25, Dim: 0x69756A, Gold: 0xA2761C, Jade: 0x1E8763,
+        Warn: 0xB26A10, Bad: 0xB0442E, TabSelected: 0xE9D6A3,
+        Control: 0xF1EBDD, ControlHover: 0xE8DFCB, ControlActive: 0xDED2B7,
+        TableHeader: 0xECE3CD,
+        TitleBg: 0xE6DCC4, TitleActive: 0xDCCBA0, ScrollGrab: 0xC7B993, Knob: 0xFFFFFF));
 
     internal static readonly RrTheme Dalamud = new(DalamudId, "Dalamud", null);
 
-    internal static readonly RrTheme[] All = [EmeraldGold, Dalamud];
+    internal static readonly RrTheme[] All = [EmeraldGold, IvoryEmerald, Dalamud];
 
     /// <summary>Theme used by the shared helpers for the window currently being drawn.</summary>
     internal static RrTheme Current { get; private set; } = EmeraldGold;
 
-    internal static RrTheme Get(string? id) => id == DalamudId ? Dalamud : EmeraldGold;
+    internal static RrTheme Get(string? id) => id switch
+    {
+        DalamudId => Dalamud,
+        IvoryEmeraldId => IvoryEmerald,
+        _ => EmeraldGold,
+    };
 
     internal string Id { get; }
     internal string Label { get; }
@@ -70,6 +89,8 @@ internal sealed class RrTheme
     // Table header band, label and divider colours.
     internal Vector4 HeaderBand => _palette is { } p ? Rgb(p.TableHeader) : ImGui.GetStyle().Colors[(int)ImGuiCol.TableHeaderBg];
     internal Vector4 HeaderLabel => Dim;
+    // Switch knob while on: must stand off the jade track in both light and dark palettes.
+    internal Vector4 Knob => _palette is { } p ? Rgb(p.Knob) : Text;
     internal Vector4 HeaderDivider => Gold with { W = 0.35f };
 
     internal void Push()
@@ -92,7 +113,7 @@ internal sealed class RrTheme
         PushVar(ImGuiStyleVar.ItemSpacing, new Vector2(6f * s, 5f * s));
         PushVar(ImGuiStyleVar.ItemInnerSpacing, new Vector2(5f * s, 4f * s));
         PushVar(ImGuiStyleVar.CellPadding, new Vector2(5f * s, 3f * s));
-        // Emerald & Gold outlines every frame so fields and buttons stand off the cards; Dalamud is unchanged.
+        // RR palettes outline every frame so fields and buttons stand off the cards; Dalamud is unchanged.
         if (_palette is not null)
             PushVar(ImGuiStyleVar.FrameBorderSize, Math.Max(1f, MathF.Round(s)));
 
@@ -157,7 +178,7 @@ internal sealed class RrTheme
         [
             (ImGuiCol.Text, text), (ImGuiCol.TextDisabled, dim),
             (ImGuiCol.WindowBg, bg), (ImGuiCol.ChildBg, Vector4.Zero), (ImGuiCol.PopupBg, Rgb(p.Header)),
-            (ImGuiCol.TitleBg, header), (ImGuiCol.TitleBgActive, active), (ImGuiCol.TitleBgCollapsed, header),
+            (ImGuiCol.TitleBg, Rgb(p.TitleBg)), (ImGuiCol.TitleBgActive, Rgb(p.TitleActive)), (ImGuiCol.TitleBgCollapsed, Rgb(p.TitleBg)),
             (ImGuiCol.MenuBarBg, header),
             (ImGuiCol.Border, border), (ImGuiCol.BorderShadow, Vector4.Zero),
             (ImGuiCol.FrameBg, control), (ImGuiCol.FrameBgHovered, controlHover), (ImGuiCol.FrameBgActive, controlActive),
@@ -170,7 +191,7 @@ internal sealed class RrTheme
             (ImGuiCol.TableRowBg, Vector4.Zero), (ImGuiCol.TableRowBgAlt, surface with { W = 0.55f }),
             (ImGuiCol.CheckMark, jade), (ImGuiCol.SliderGrab, gold with { W = 0.75f }), (ImGuiCol.SliderGrabActive, gold),
             (ImGuiCol.ResizeGrip, line), (ImGuiCol.ResizeGripHovered, border), (ImGuiCol.ResizeGripActive, gold),
-            (ImGuiCol.ScrollbarBg, bg), (ImGuiCol.ScrollbarGrab, line),
+            (ImGuiCol.ScrollbarBg, bg), (ImGuiCol.ScrollbarGrab, Rgb(p.ScrollGrab)),
             (ImGuiCol.ScrollbarGrabHovered, border), (ImGuiCol.ScrollbarGrabActive, gold),
             (ImGuiCol.TextSelectedBg, gold with { W = 0.28f }),
             (ImGuiCol.DragDropTarget, gold),
@@ -188,5 +209,6 @@ internal sealed class RrTheme
     private readonly record struct Palette(
         uint Background, uint Surface, uint Hover, uint Active, uint Header, uint Border, uint Line,
         uint Text, uint Dim, uint Gold, uint Jade, uint Warn, uint Bad, uint TabSelected,
-        uint Control, uint ControlHover, uint ControlActive, uint TableHeader);
+        uint Control, uint ControlHover, uint ControlActive, uint TableHeader,
+        uint TitleBg, uint TitleActive, uint ScrollGrab, uint Knob);
 }

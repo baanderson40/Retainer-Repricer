@@ -625,7 +625,7 @@ internal static class RrUi
         var knobR = trackH * 0.5f - 2.5f * s;
         var knobX = on ? trackMax.X - trackH * 0.5f : trackMin.X + trackH * 0.5f;
         dl.AddCircleFilled(new Vector2(knobX, trackMin.Y + trackH * 0.5f), knobR,
-            ImGui.GetColorU32(on ? Theme.Text : Theme.Dim));
+            ImGui.GetColorU32(on ? Theme.Knob : Theme.Dim));
 
         if (display.Length > 0)
         {
