@@ -226,6 +226,11 @@ public unsafe sealed partial class Plugin
 
                     if (TryStartTemporaryVendorPass(now)) return;
 
+                    // Selling without repricing only opens listings to count them; read the native slots instead.
+                    if (_needsExistingListingScan && _listedCountThisRetainer > 0 &&
+                        ShouldSellThisRetainer && !ShouldRepriceThisRetainer)
+                        TrySeedExistingListingCountsFromMarket();
+
                     var retainerLabel = DescribeCurrentRetainerForLog();
                     var needListingScan = _needsExistingListingScan && _listedCountThisRetainer > 0;
 
