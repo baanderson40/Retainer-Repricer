@@ -14,4 +14,8 @@
         <PackageReference Include="ECommons" Version="3.2.1.21" />
         <ProjectReference Include="..\external\AutoRetainerAPI\AutoRetainerAPI\AutoRetainerAPI.csproj" />
     </ItemGroup>
+    <ItemGroup>
+        <!-- Dalamud loads a dev plugin's icon from images/icon.png next to the DLL. -->
+        <Content Include="..\images\icon.png" Link="images\icon.png" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    </ItemGroup>
 </Project>

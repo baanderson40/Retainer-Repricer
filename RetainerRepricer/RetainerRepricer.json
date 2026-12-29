@@ -5,6 +5,7 @@
   "Description": "Automates retainer item listing and repricing by cycling through retainers, reading market prices, and updating listings safely. Includes inventory context menu integration for adding items to an auto-sell list.",
   "ApplicableVersion": "any",
   "RepoUrl": "https://github.com/baanderson40/Retainer-Repricer",
+  "IconUrl": "https://raw.githubusercontent.com/baanderson40/Retainer-Repricer/master/images/icon.png",
   "Tags": [
     "market",
     "retainer",
