@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
 using Dalamud.Interface.Utility;
 using ECommons.DalamudServices;
 using RetainerRepricer.Services;
@@ -45,6 +46,19 @@ public sealed partial class ConfigWindow
 
     private readonly record struct BlocklistTarget(uint ItemId, bool Hq);
 
+    private static readonly string[] ListViewLabels = ["Manage lists", "Character assignments"];
+    private static readonly string[] QualityLabels = ["Both", "NQ", "HQ"];
+
+    /// <summary>Segmented Both/NQ/HQ selector backed by the existing pair of HQ-only/NQ-only flags.</summary>
+    private static void DrawQualitySegment(string id, ref bool hqOnly, ref bool nqOnly)
+    {
+        var quality = hqOnly ? 2 : nqOnly ? 1 : 0;
+        if (!RrUi.Segmented(id, QualityLabels, ref quality))
+            return;
+        hqOnly = quality == 2;
+        nqOnly = quality == 1;
+    }
+
     private void DrawItemBlocklistsTab()
     {
         _blocklistCatalog ??= new ItemBlocklistCatalog();
@@ -52,16 +66,10 @@ public sealed partial class ConfigWindow
         if (_selectedBlocklistCharacter == 0)
             _selectedBlocklistCharacter = _plugin.CurrentCharacterId;
 
-        if (ImGui.RadioButton("Manage lists", !_blocklistAssignmentsView) && _blocklistAssignmentsView)
-        {
-            _blocklistAssignmentsView = false;
-        }
-        ImGui.SameLine();
-        if (ImGui.RadioButton("Character assignments", _blocklistAssignmentsView) && !_blocklistAssignmentsView)
-        {
-            _blocklistAssignmentsView = true;
-        }
-        ImGui.Separator();
+        var view = _blocklistAssignmentsView ? 1 : 0;
+        if (RrUi.Segmented("blocklist_view", ListViewLabels, ref view))
+            _blocklistAssignmentsView = view == 1;
+        ImGui.Spacing();
 
         if (_blocklistAssignmentsView)
             DrawBlocklistAssignments();
@@ -69,330 +77,6 @@ public sealed partial class ConfigWindow
             DrawBlocklistEditor();
 
         DrawBlocklistConfirmation();
-    }
-
-    private void DrawBlocklistEditorPrevious()
-    {
-        var lists = _config.AutoListBlocklists.OrderBy(pair => pair.Value.Name, StringComparer.OrdinalIgnoreCase).ToList();
-        ImGui.TextUnformatted("CREATE LIST");
-        ImGui.SetNextItemWidth(BlocklistInputWidth);
-        ImGui.InputText("New list name", ref _newBlocklistName, 100);
-        ImGui.SameLine();
-        if (ImGui.Button("Create") && _plugin.CanEditAutoListBlocklists)
-        {
-            var id = Guid.NewGuid().ToString("N");
-            if (_config.TryCreateAutoListBlocklist(id, _newBlocklistName))
-            {
-                _selectedBlocklistId = id;
-                _newBlocklistName = string.Empty;
-                SaveConfig();
-                lists = _config.AutoListBlocklists.OrderBy(pair => pair.Value.Name, StringComparer.OrdinalIgnoreCase).ToList();
-            }
-            else Plugin.Log.Warning("[RR][Blocklists] List name is empty or already used.");
-        }
-
-        if (lists.Count == 0)
-        {
-            ImGui.TextDisabled("No item blocklists yet. Create one to start.");
-        }
-        else
-        {
-            ImGui.Spacing();
-            ImGui.TextUnformatted("EDIT LIST");
-            if (string.IsNullOrEmpty(_selectedBlocklistId) || !_config.AutoListBlocklists.ContainsKey(_selectedBlocklistId))
-                _selectedBlocklistId = lists[0].Key;
-            var selected = _config.AutoListBlocklists[_selectedBlocklistId];
-            ImGui.SetNextItemWidth(BlocklistInputWidth);
-            if (ImGui.BeginCombo("List", selected.Name))
-            {
-                foreach (var pair in lists)
-                    if (ImGui.Selectable($"{pair.Value.Name} ({pair.Value.ItemKeys.Count})##{pair.Key}", pair.Key == _selectedBlocklistId))
-                    {
-                        _selectedBlocklistId = pair.Key;
-                    }
-                ImGui.EndCombo();
-            }
-            ImGui.SameLine();
-            if (ImGui.Button("Duplicate"))
-            {
-                var name = GetUniqueBlocklistName($"{selected.Name} (copy)");
-                var id = Guid.NewGuid().ToString("N");
-                _config.TryCreateAutoListBlocklist(id, name, selected.ItemKeys);
-                _selectedBlocklistId = id;
-                SaveConfig();
-            }
-            ImGui.SameLine();
-            if (ImGui.Button("Delete") && _plugin.CanEditAutoListBlocklists)
-                ImGui.OpenPopup("Delete item blocklist?");
-            if (ImGui.BeginPopupModal("Delete item blocklist?", ImGuiWindowFlags.AlwaysAutoResize))
-            {
-                var consumers = GetCharactersAssignedTo(_selectedBlocklistId).ToList();
-                ImGui.TextWrapped($"Delete '{selected.Name}' ({selected.ItemKeys.Count} entries)? It is assigned to {consumers.Count} character(s); their affected items may become eligible for auto-listing.");
-                if (!_plugin.CanEditAutoListBlocklists) ImGui.TextColored(new System.Numerics.Vector4(1, .5f, .3f, 1), "Stop automation before deleting a list.");
-                if (ImGui.Button("Cancel")) ImGui.CloseCurrentPopup();
-                ImGui.SameLine();
-                ImGui.BeginDisabled(!_plugin.CanEditAutoListBlocklists);
-                if (ImGui.Button("Delete list"))
-                {
-                    _config.AutoListBlocklists.Remove(_selectedBlocklistId);
-                    foreach (var settings in _config.Characters.Values)
-                        settings?.AutoListBlocklistIds?.Remove(_selectedBlocklistId);
-                    _selectedBlocklistId = string.Empty;
-                    SaveConfig();
-                    ImGui.CloseCurrentPopup();
-                }
-                ImGui.EndDisabled();
-                ImGui.EndPopup();
-            }
-
-            if (!string.Equals(_renameBlocklistId, _selectedBlocklistId, StringComparison.Ordinal))
-            {
-                _renameBlocklistId = _selectedBlocklistId;
-                _renameBlocklistName = string.Empty;
-            }
-            ImGui.SetNextItemWidth(BlocklistInputWidth);
-            ImGui.InputText("Rename", ref _renameBlocklistName, 100);
-            ImGui.SameLine();
-            if (ImGui.Button("Apply name") && _plugin.CanEditAutoListBlocklists)
-            {
-                if (_config.TryRenameAutoListBlocklist(_selectedBlocklistId, _renameBlocklistName))
-                {
-                    SaveConfig();
-                    _renameBlocklistName = string.Empty;
-                }
-                else Plugin.Log.Warning("[RR][Blocklists] List name is empty or already used.");
-            }
-            ImGui.TextDisabled($"{selected.ItemKeys.Select(key => (uint)(key >> 1)).Distinct().Count()} items • {selected.ItemKeys.Count} quality entries • used by {GetCharactersAssignedTo(_selectedBlocklistId).Count()} characters");
-        }
-
-        if (lists.Count == 0 || !_config.AutoListBlocklists.TryGetValue(_selectedBlocklistId, out var current)) return;
-
-        ImGui.Separator();
-        ImGui.TextUnformatted("FIND ITEMS");
-        ImGui.SetNextItemWidth(BlocklistInputWidth);
-        ImGui.InputText("Search item name or ID", ref _blocklistSearch, 100);
-        var categories = _blocklistCatalog!.Categories;
-        if (!_blocklistCategoriesInitialized)
-        {
-            _blocklistCategories.UnionWith(categories);
-            _blocklistCategoriesInitialized = true;
-        }
-        var activeFilterCount = (_blocklistCategories.Count != categories.Count ? 1 : 0) +
-                                (_blocklistItemType != 0 ? 1 : 0) +
-                                (_blocklistRarities.Count > 0 ? 1 : 0) +
-                                (_blocklistMinItemLevel > 0 || _blocklistMaxItemLevel < 999 ? 1 : 0);
-        if (ImGui.Button(activeFilterCount == 0 ? "Filters" : $"Filters ({activeFilterCount})"))
-            _blocklistFiltersOpen = !_blocklistFiltersOpen;
-        ImGui.SameLine();
-        ImGui.Checkbox("Show blocked only", ref _blocklistOnly);
-        if (_blocklistFiltersOpen)
-        {
-            ImGui.BeginChild("##blocklist_filters", new System.Numerics.Vector2(0, 190), true);
-            if (ImGui.SmallButton("Reset filters"))
-            {
-                _blocklistCategories.Clear(); _blocklistCategories.UnionWith(categories);
-                _blocklistItemType = 0;
-                _blocklistRarities.Clear(); _blocklistMinItemLevel = 0; _blocklistMaxItemLevel = 999;
-            }
-
-            var itemTypeLabel = _blocklistItemType switch { 1 => "Gear only", 2 => "Non-gear only", _ => "All items" };
-            if (ImGui.CollapsingHeader($"Item type ({itemTypeLabel})###blocklist_item_type"))
-            {
-                if (ImGui.RadioButton("All items", _blocklistItemType == 0)) _blocklistItemType = 0;
-                if (ImGui.RadioButton("Gear only", _blocklistItemType == 1)) _blocklistItemType = 1;
-                if (ImGui.RadioButton("Non-gear only", _blocklistItemType == 2)) _blocklistItemType = 2;
-            }
-            ImGui.Separator();
-
-            var raritySummary = _blocklistRarities.Count == 0 ? "All" : $"{_blocklistRarities.Count} selected";
-            if (ImGui.CollapsingHeader($"Rarity ({raritySummary})###blocklist_rarity"))
-            {
-                if (ImGui.SmallButton("All rarities")) _blocklistRarities.Clear();
-                ImGui.SameLine();
-                if (ImGui.SmallButton("Green+"))
-                {
-                    _blocklistRarities.Clear();
-                    for (byte rarity = 2; rarity <= 5; rarity++) _blocklistRarities.Add(rarity);
-                }
-                for (byte rarity = 1; rarity <= 5; rarity++)
-                {
-                    var selectedRarity = _blocklistRarities.Contains(rarity);
-                    var rarityLabel = rarity switch { 1 => "White", 2 => "Green", 3 => "Blue", 4 => "Purple", _ => "Orange" };
-                    if (ImGui.Checkbox($"{rarityLabel} ({rarity})", ref selectedRarity))
-                    {
-                        if (selectedRarity) _blocklistRarities.Add(rarity); else _blocklistRarities.Remove(rarity);
-                    }
-                }
-            }
-
-            ImGui.Separator();
-            var itemLevelSummary = _blocklistMinItemLevel == 0 && _blocklistMaxItemLevel == 999
-                ? "Any" : $"{_blocklistMinItemLevel}–{_blocklistMaxItemLevel}";
-            if (ImGui.CollapsingHeader($"Item level ({itemLevelSummary})###blocklist_item_level"))
-            {
-                ImGui.TextUnformatted("Item level (not required equip level)");
-                var minLevel = _blocklistMinItemLevel;
-                var maxLevel = _blocklistMaxItemLevel;
-                ImGui.SetNextItemWidth(90);
-                if (ImGui.InputInt("Minimum##itemlevel", ref minLevel))
-                {
-                    _blocklistMinItemLevel = Math.Clamp(minLevel, 0, 999);
-                }
-                ImGui.SameLine();
-                ImGui.SetNextItemWidth(90);
-                if (ImGui.InputInt("Maximum##itemlevel", ref maxLevel))
-                {
-                    _blocklistMaxItemLevel = Math.Clamp(maxLevel, 0, 999);
-                }
-                if (_blocklistMinItemLevel > _blocklistMaxItemLevel)
-                    ImGui.TextColored(new System.Numerics.Vector4(1, .4f, .3f, 1), "Minimum must not exceed maximum.");
-            }
-
-            ImGui.Separator();
-            var categorySummary = _blocklistCategories.Count == categories.Count
-                ? "All" : $"{_blocklistCategories.Count} selected";
-            if (ImGui.CollapsingHeader($"Categories ({categorySummary})###blocklist_categories"))
-            {
-                if (ImGui.SmallButton("All categories")) _blocklistCategories.UnionWith(categories);
-                ImGui.SameLine();
-                if (ImGui.SmallButton("No categories")) _blocklistCategories.Clear();
-                foreach (var category in categories)
-                {
-                    var enabled = _blocklistCategories.Contains(category);
-                    if (ImGui.Checkbox(category, ref enabled))
-                    {
-                        if (enabled) _blocklistCategories.Add(category); else _blocklistCategories.Remove(category);
-                    }
-                }
-            }
-            ImGui.EndChild();
-        }
-        var filteredItems = GetFilteredBlocklistItems(current).ToList();
-        var filterSnapshot = string.Join("|", _selectedBlocklistId, _blocklistSearch, _blocklistItemType, _blocklistHqOnly, _blocklistNqOnly,
-            _blocklistOnly, _blocklistMinItemLevel, _blocklistMaxItemLevel,
-            string.Join(",", _blocklistCategories.OrderBy(value => value, StringComparer.OrdinalIgnoreCase)),
-            string.Join(",", _blocklistRarities.OrderBy(value => value)));
-        if (!string.Equals(filterSnapshot, _blocklistFilterSnapshot, StringComparison.Ordinal))
-        {
-            _blocklistFilterSnapshot = filterSnapshot;
-            _blocklistPage = 0;
-        }
-        var filteredTargets = GetBlocklistTargets(filteredItems.Select(item => item.Id), _blocklistHqOnly, _blocklistNqOnly).ToList();
-        var blockTargets = filteredTargets
-            .Where(target => !current.ItemKeys.Contains(Configuration.MakeSellKey(target.ItemId, target.Hq)))
-            .ToList();
-        var unblockTargets = filteredTargets
-            .Where(target => current.ItemKeys.Contains(Configuration.MakeSellKey(target.ItemId, target.Hq)))
-            .ToList();
-        var blockedItems = filteredTargets
-            .Where(target => current.ItemKeys.Contains(Configuration.MakeSellKey(target.ItemId, target.Hq)))
-            .Select(target => target.ItemId)
-            .Distinct()
-            .Count();
-        ImGui.TextDisabled($"{filteredItems.Count} matching items • {blockedItems} blocked in this list");
-
-        ImGui.TextUnformatted("Block quality:");
-        ImGui.SameLine();
-        if (ImGui.RadioButton("Both", !_blocklistHqOnly && !_blocklistNqOnly)) { _blocklistHqOnly = false; _blocklistNqOnly = false; }
-        ImGui.SameLine();
-        if (ImGui.RadioButton("NQ", _blocklistNqOnly)) { _blocklistNqOnly = true; _blocklistHqOnly = false; }
-        ImGui.SameLine();
-        if (ImGui.RadioButton("HQ", _blocklistHqOnly)) { _blocklistHqOnly = true; _blocklistNqOnly = false; }
-
-        var affected = GetCharactersAssignedTo(_selectedBlocklistId).ToArray();
-        if (!_plugin.CanEditAutoListBlocklists) ImGui.TextColored(new System.Numerics.Vector4(1, .7f, .2f, 1), "Stop automation before editing blocklists.");
-        ImGui.BeginDisabled(!_plugin.CanEditAutoListBlocklists || blockTargets.Count == 0);
-        if (ImGui.Button($"Block filtered ({blockTargets.Count} quality entries)")) RequestBlocklistMutation(blockTargets, true, affected);
-        ImGui.EndDisabled();
-        ImGui.SameLine();
-        ImGui.BeginDisabled(!_plugin.CanEditAutoListBlocklists || unblockTargets.Count == 0);
-        if (ImGui.Button($"Unblock filtered ({unblockTargets.Count} quality entries)")) RequestBlocklistMutation(unblockTargets, false, affected);
-        ImGui.EndDisabled();
-
-        var pageCount = Math.Max(1, (filteredItems.Count + BlocklistPageSize - 1) / BlocklistPageSize);
-        _blocklistPage = Math.Clamp(_blocklistPage, 0, pageCount - 1);
-        ImGui.BeginDisabled(_blocklistPage == 0);
-        if (ImGui.SmallButton("Previous")) _blocklistPage--;
-        ImGui.EndDisabled();
-        ImGui.SameLine();
-        ImGui.TextDisabled($"Page {_blocklistPage + 1}/{pageCount}");
-        ImGui.SameLine();
-        ImGui.BeginDisabled(_blocklistPage >= pageCount - 1);
-        if (ImGui.SmallButton("Next")) _blocklistPage++;
-        ImGui.EndDisabled();
-
-        var tableHeight = Math.Max(150f, ImGui.GetContentRegionAvail().Y - 16f);
-        if (ImGui.BeginTable("##blocklist_items", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchProp, new System.Numerics.Vector2(0, tableHeight)))
-        {
-            ImGui.TableSetupColumn("Blocked", ImGuiTableColumnFlags.WidthFixed, 72);
-            ImGui.TableSetupColumn("Item", ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn("Category", ImGuiTableColumnFlags.WidthFixed, 140);
-            ImGui.TableSetupColumn("In list", ImGuiTableColumnFlags.WidthFixed, 90);
-            ImGui.TableSetupScrollFreeze(0, 1);
-            ImGui.TableHeadersRow();
-            var pageItems = filteredItems.Skip(_blocklistPage * BlocklistPageSize).Take(BlocklistPageSize);
-            foreach (var item in pageItems)
-            {
-                ImGui.TableNextRow();
-                ImGui.PushID((int)item.Id);
-                ImGui.TableSetColumnIndex(0);
-                var itemTargets = GetBlocklistTargets(item, _blocklistHqOnly, _blocklistNqOnly).ToList();
-                var blockedCount = itemTargets.Count(target => current.ItemKeys.Contains(Configuration.MakeSellKey(target.ItemId, target.Hq)));
-                var isBlocked = itemTargets.Count > 0 && blockedCount == itemTargets.Count;
-                var isMixed = blockedCount > 0 && blockedCount < itemTargets.Count;
-                if (isMixed)
-                {
-                    if (ImGui.SmallButton("Mixed##blocked"))
-                    {
-                        var missingTargets = itemTargets
-                            .Where(target => !current.ItemKeys.Contains(Configuration.MakeSellKey(target.ItemId, target.Hq)))
-                            .ToList();
-                        RequestBlocklistMutation(missingTargets, true, affected);
-                    }
-                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("Mixed NQ/HQ state. Click to block both supported qualities.");
-                }
-                else
-                {
-                    var changed = ImGui.Checkbox("##blocked", ref isBlocked);
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip($"{(_blocklistHqOnly ? "HQ" : _blocklistNqOnly ? "NQ" : "Both qualities")}: click to {(isBlocked ? "unblock" : "block")}.");
-                    if (changed)
-                    {
-                        var mutationTargets = itemTargets
-                            .Where(target => current.ItemKeys.Contains(Configuration.MakeSellKey(target.ItemId, target.Hq)) != isBlocked)
-                            .ToList();
-                        RequestBlocklistMutation(mutationTargets, isBlocked, affected);
-                    }
-                }
-                ImGui.TableSetColumnIndex(1); ImGui.TextUnformatted(item.Name);
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{item.Name} (#{item.Id})");
-                ImGui.TableSetColumnIndex(2); ImGui.TextUnformatted(item.Category);
-                ImGui.TableSetColumnIndex(3); ImGui.TextUnformatted(GetListQualityStatus(current, item));
-                ImGui.PopID();
-            }
-            ImGui.EndTable();
-        }
-        var knownIds = _blocklistCatalog!.Items.Select(item => item.Id).ToHashSet();
-        var unresolved = current.ItemKeys.Select(key => (key, itemId: (uint)(key >> 1)))
-            .Where(entry => !knownIds.Contains(entry.itemId)).ToList();
-        if (unresolved.Count > 0 && ImGui.CollapsingHeader($"Unresolved saved entries ({unresolved.Count})"))
-        {
-            foreach (var (key, itemId) in unresolved)
-            {
-                ImGui.PushID($"unknown-{key}");
-                ImGui.BulletText($"Unknown item #{itemId} ({((key & 1UL) != 0 ? "HQ" : "NQ")})");
-                ImGui.SameLine();
-                ImGui.BeginDisabled(!_plugin.CanEditAutoListBlocklists);
-                if (ImGui.SmallButton("Remove block"))
-                {
-                    current.ItemKeys.Remove(key);
-                    SaveConfig();
-                }
-                ImGui.EndDisabled();
-                ImGui.PopID();
-            }
-        }
-
     }
 
     private IEnumerable<ItemBlocklistCatalog.Entry> GetFilteredBlocklistItems(Configuration.AutoListBlocklist list)
@@ -411,13 +95,6 @@ public sealed partial class ConfigWindow
                 : _blocklistNqOnly
                     ? list.ItemKeys.Contains(Configuration.MakeSellKey(item.Id, false))
                     : list.ItemKeys.Contains(Configuration.MakeSellKey(item.Id, false)) || (item.CanBeHq && list.ItemKeys.Contains(Configuration.MakeSellKey(item.Id, true))))));
-    }
-
-    private string GetListQualityStatus(Configuration.AutoListBlocklist list, ItemBlocklistCatalog.Entry item)
-    {
-        var nq = list.ItemKeys.Contains(Configuration.MakeSellKey(item.Id, false));
-        var hq = list.ItemKeys.Contains(Configuration.MakeSellKey(item.Id, true));
-        return (nq, hq) switch { (true, true) => "Both", (true, false) => "NQ", (false, true) => "HQ", _ => "—" };
     }
 
     private IEnumerable<BlocklistTarget> GetBlocklistTargets(IEnumerable<uint> ids, bool hqOnly, bool nqOnly)
@@ -463,15 +140,17 @@ public sealed partial class ConfigWindow
             _blocklistConfirmNeedsOpen = false;
         }
         if (!ImGui.BeginPopupModal("Confirm blocklist change", ImGuiWindowFlags.AlwaysAutoResize)) return;
-        ImGui.TextWrapped($"{(_blocklistConfirmAdd ? "Block" : "Unblock")} {_blocklistConfirmKeys.Length} item-quality entries in '{_config.AutoListBlocklists.GetValueOrDefault(_blocklistConfirmId)?.Name}'. Affects {_blocklistConfirmCharacters.Length} assigned character(s). Category selection expands to current items only.");
-        if (!_plugin.CanEditAutoListBlocklists) ImGui.TextColored(new System.Numerics.Vector4(1, .5f, .3f, 1), "Automation is active; operation cancelled.");
+        ImGui.TextWrapped($"{(_blocklistConfirmAdd ? "Block" : "Unblock")} {CountItems(_blocklistConfirmKeys):N0} items ({_blocklistConfirmKeys.Length:N0} NQ/HQ) in '{_config.AutoListBlocklists.GetValueOrDefault(_blocklistConfirmId)?.Name}'. Affects {_blocklistConfirmCharacters.Length} assigned character(s). Category selection expands to current items only.");
+        if (!_plugin.CanEditAutoListBlocklists) ImGui.TextColored(RrTheme.Current.Bad, "Automation is active; operation cancelled.");
         if (ImGui.Button("Cancel") || !_plugin.CanEditAutoListBlocklists)
         {
             _blocklistConfirmOpen = false; ImGui.CloseCurrentPopup();
         }
         ImGui.SameLine();
         ImGui.BeginDisabled(!_plugin.CanEditAutoListBlocklists);
-        if (ImGui.Button(_blocklistConfirmAdd ? "Block entries" : "Unblock entries"))
+        if (_blocklistConfirmAdd
+                ? RrUi.TintButton("Block items", RrTheme.Current.Warn)
+                : ImGui.Button("Unblock items"))
         {
             if (_config.AutoListBlocklists.ContainsKey(_blocklistConfirmId)) ApplyBlocklistMutation(_blocklistConfirmId, _blocklistConfirmKeys, _blocklistConfirmAdd);
             _blocklistConfirmOpen = false; ImGui.CloseCurrentPopup();
@@ -504,6 +183,7 @@ public sealed partial class ConfigWindow
             .ToList();
         if (lists.Count == 0) { ImGui.TextDisabled("Create a blocklist first."); return; }
         if (characters.Count == 0) { ImGui.TextDisabled("No available characters. Blacklisted characters are hidden."); return; }
+        RrUi.BeginCard("blocklist_assign", FontAwesomeIcon.UserCheck, "Character assignments");
         if (_selectedBlocklistCharacter == 0 || characters.All(data => data.CID != _selectedBlocklistCharacter)) _selectedBlocklistCharacter = characters.FirstOrDefault()?.CID ?? 0;
         var currentName = GetCharacterDisplayName(_selectedBlocklistCharacter, _config.Characters.GetValueOrDefault(_selectedBlocklistCharacter));
         ImGui.SetNextItemWidth(BlocklistInputWidth);
@@ -516,32 +196,31 @@ public sealed partial class ConfigWindow
             }
             ImGui.EndCombo();
         }
-        if (_selectedBlocklistCharacter == 0) return;
+        if (_selectedBlocklistCharacter == 0) { RrUi.EndCard(); return; }
         var settings = _config.GetCharacterSettings(_selectedBlocklistCharacter);
-        var assignmentHeight = Math.Min(280f, Math.Max(120f, ImGui.GetContentRegionAvail().Y * 0.45f));
-        if (ImGui.BeginChild("##blocklist_assignment_list", new System.Numerics.Vector2(0, assignmentHeight), true))
+        // One switch per list with a right-pinned entry-count pill, matching the character dropdown.
+        foreach (var pair in lists)
         {
-            foreach (var pair in lists)
+            var assigned = settings.AutoListBlocklistIds.Contains(pair.Key);
+            ImGui.BeginDisabled(!_plugin.CanEditAutoListBlocklists);
+            if (RrUi.Toggle($"{pair.Value.Name}##assign-{pair.Key}", ref assigned))
             {
-                var assigned = settings.AutoListBlocklistIds.Contains(pair.Key);
-                ImGui.BeginDisabled(!_plugin.CanEditAutoListBlocklists);
-                if (ImGui.Checkbox($"{pair.Value.Name} ({pair.Value.ItemKeys.Count} entries)##assign-{pair.Key}", ref assigned))
-                {
-                    if (assigned) settings.AutoListBlocklistIds.Add(pair.Key); else settings.AutoListBlocklistIds.Remove(pair.Key);
-                    SaveConfig();
-                }
-                ImGui.EndDisabled();
+                if (assigned) settings.AutoListBlocklistIds.Add(pair.Key); else settings.AutoListBlocklistIds.Remove(pair.Key);
+                SaveConfig();
             }
+            RrUi.RightAlignedPill($"{CountItems(pair.Value.ItemKeys):N0} items",
+                assigned ? RrTheme.Current.Warn : RrTheme.Current.Dim, frameAligned: true);
+            ImGui.EndDisabled();
         }
-        ImGui.EndChild();
         var effective = _config.GetEffectiveAutoListBlocklist(_selectedBlocklistCharacter);
-        ImGui.TextDisabled($"Effective blocklist: {effective.Count} item-quality entries.");
+        ImGui.TextDisabled($"Effective blocklist: {CountItems(effective):N0} items.");
         if (ImGui.Button("View effective blocked items"))
         {
             _blocklistAssignmentsView = false;
             _selectedBlocklistId = lists.FirstOrDefault(pair => settings.AutoListBlocklistIds.Contains(pair.Key)).Key ?? string.Empty;
             _blocklistOnly = true;
         }
+        RrUi.EndCard();
     }
 
     private IEnumerable<ulong> GetCharactersAssignedTo(string listId)

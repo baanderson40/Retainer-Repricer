@@ -57,10 +57,21 @@ internal sealed class MinCountPopup : Window, IDisposable
         IsOpen = false;
     }
 
+    private RrTheme? _pushedTheme;
+
     public override void PreDraw()
     {
+        _pushedTheme = RrTheme.Get(_config.UiTheme);
+        _pushedTheme.Push();
         ApplyDynamicSizeConstraints();
         base.PreDraw();
+    }
+
+    public override void PostDraw()
+    {
+        base.PostDraw();
+        _pushedTheme?.Pop();
+        _pushedTheme = null;
     }
 
     public void Show(
@@ -170,9 +181,7 @@ internal sealed class MinCountPopup : Window, IDisposable
 
         ImGui.SetCursorPos(new Vector2(valueStartX, cursor.Y));
         ImGui.AlignTextToFramePadding();
-        ImGui.PushTextWrapPos(valueStartX + valueWidth);
-        ImGui.TextWrapped(value);
-        ImGui.PopTextWrapPos();
+        RrUi.TruncatedText(value, valueStartX + valueWidth);
 
         var nextY = MathF.Max(ImGui.GetCursorPosY(), cursor.Y + ImGui.GetTextLineHeightWithSpacing());
         ImGui.SetCursorPos(new Vector2(cursor.X, nextY));
@@ -197,11 +206,11 @@ internal sealed class MinCountPopup : Window, IDisposable
         if (_showKeepToggle)
             ImGui.TableSetupColumn("Keep", ImGuiTableColumnFlags.WidthFixed, targetColumnWidth);
 
-        ImGui.TableNextRow(ImGuiTableRowFlags.Headers);
-        DrawHeaderCell("Min Inv", 0);
-        DrawHeaderCell("Priority", 1);
+        RrUi.BeginHeaderRow();
+        RrUi.HeaderCell(0, "Min Inv", center: true);
+        RrUi.HeaderCell(1, "Priority", center: true);
         if (_showKeepToggle)
-            DrawHeaderCell("Keep", 2);
+            RrUi.HeaderCell(2, "Keep", center: true);
 
         ImGui.TableNextRow();
 
@@ -281,19 +290,6 @@ internal sealed class MinCountPopup : Window, IDisposable
         }
 
         ImGui.EndTable();
-    }
-
-    private static void DrawHeaderCell(string label, int columnIndex)
-    {
-        ImGui.TableSetColumnIndex(columnIndex);
-        var width = ImGui.GetColumnWidth();
-        var textWidth = ImGui.CalcTextSize(label).X;
-        var cursor = ImGui.GetCursorPos();
-        var cellPaddingX = ImGui.GetStyle().CellPadding.X;
-        var innerWidth = Math.Max(0f, width - (cellPaddingX * 2f));
-        var padding = Math.Max(0f, (innerWidth - textWidth) * 0.5f);
-        ImGui.SetCursorPosX(cursor.X + padding);
-        ImGui.TextUnformatted(label);
     }
 
     private string BuildItemLabel()

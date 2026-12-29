@@ -7,6 +7,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using RetainerRepricer.Services;
+using RetainerRepricer.Ui;
 
 namespace RetainerRepricer.Windows;
 
@@ -29,9 +30,29 @@ public sealed partial class ConfigWindow
     private const int SellCatalogPageSize = 200;
     private readonly record struct SellCatalogTarget(ItemBlocklistCatalog.Entry Item, bool Hq);
 
-    private void DrawSellListAddItems(ulong cid)
+    private void DrawSellListAddItems(ulong cid, float popupLeft, float popupWidth)
     {
-        if (!BeginScreenFillingDropdown("##sell_catalog", "Add Items", preferBelow: true)) return;
+        const string popupId = "##sell_catalog";
+        var style = ImGui.GetStyle();
+        var label = "+ Add Items";
+        var buttonWidth = ImGui.CalcTextSize(label).X + style.FramePadding.X * 2f;
+        // Compact button right-aligned with the search box below; wraps to its own line when narrow.
+        if (ImGui.GetContentRegionAvail().X >= buttonWidth + style.ItemSpacing.X)
+            ImGui.SameLine();
+        var rightX = ImGui.GetWindowContentRegionMax().X - buttonWidth;
+        if (rightX > ImGui.GetCursorPosX())
+            ImGui.SetCursorPosX(rightX);
+        var buttonPosition = ImGui.GetCursorScreenPos();
+        var buttonHeight = ImGui.GetFrameHeight();
+        if (ImGui.Button($"{label}##sell_catalog_button"))
+            ImGui.OpenPopup(popupId);
+        if (ImGui.IsItemHovered())
+            TooltipHelper.Show(_config, "Browse the item catalog and add items to this character's sell list.");
+
+        var viewport = ImGui.GetMainViewport();
+        var workRight = viewport.WorkPos.X + viewport.WorkSize.X;
+        var width = Math.Max(120f * ImGuiHelpers.GlobalScale, Math.Min(popupWidth, workRight - popupLeft));
+        if (!BeginScreenFillingDropdownPopup(popupId, new Vector2(popupLeft, buttonPosition.Y), width, buttonHeight, preferBelow: true)) return;
         if (cid == 0)
         {
             ImGui.TextWrapped("Select a character to add items to its sell list.");
@@ -51,12 +72,8 @@ public sealed partial class ConfigWindow
 
         ImGui.TextUnformatted("Add quality:");
         ImGui.SameLine();
-        if (ImGui.RadioButton("Both", _sellCatalogQuality == 0)) _sellCatalogQuality = 0;
-        ImGui.SameLine();
-        if (ImGui.RadioButton("NQ", _sellCatalogQuality == 1)) _sellCatalogQuality = 1;
-        ImGui.SameLine();
-        if (ImGui.RadioButton("HQ", _sellCatalogQuality == 2)) _sellCatalogQuality = 2;
-        ImGui.TextWrapped($"Adding to: {GetCharacterDisplayName(cid, _config.Characters.GetValueOrDefault(cid))}. New entries start with Min Inv 1 and Keep enabled, so items absent from inventory survive auto-prune. Existing settings are unchanged.");
+        RrUi.Segmented("sell_catalog_quality", QualityLabels, ref _sellCatalogQuality);
+        ImGui.TextWrapped($"Adding to: {GetCharacterDisplayName(cid, _config.Characters.GetValueOrDefault(cid))}. New items start with Min Inv 1 and Keep enabled, so items absent from inventory survive auto-prune. Existing settings are unchanged.");
 
         var search = _sellCatalogSearch.Trim();
         var numeric = uint.TryParse(search, NumberStyles.None, CultureInfo.InvariantCulture, out var itemId);
@@ -75,7 +92,7 @@ public sealed partial class ConfigWindow
             _sellCatalogPage = 0;
         }
         var missing = items.SelectMany(GetSellCatalogTargets).Where(target => !_config.HasSellItem(target.Item.Id, target.Hq, cid)).ToArray();
-        ImGui.TextDisabled($"{items.Count} matching items • {missing.Length} item-quality entries available to add");
+        ImGui.TextDisabled($"{items.Count:N0} matching items • {missing.Select(target => target.Item.Id).Distinct().Count():N0} items ({missing.Length:N0} NQ/HQ) available to add");
         ImGui.BeginDisabled(missing.Length == 0);
         if (ImGui.Button($"Add filtered ({missing.Length})")) RequestSellCatalogAddition(missing, cid);
         ImGui.EndDisabled();
@@ -98,7 +115,7 @@ public sealed partial class ConfigWindow
             ImGui.TableSetupColumn("Item", ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("Category", ImGuiTableColumnFlags.WidthFixed, 125f * ImGuiHelpers.GlobalScale);
             ImGui.TableSetupColumn("In list", ImGuiTableColumnFlags.WidthFixed, 70f * ImGuiHelpers.GlobalScale);
-            ImGui.TableSetupScrollFreeze(0, 1); ImGui.TableHeadersRow();
+            ImGui.TableSetupScrollFreeze(0, 1); RrUi.HeadersRow();
             foreach (var item in items.Skip(_sellCatalogPage * SellCatalogPageSize).Take(SellCatalogPageSize))
             {
                 var targets = GetSellCatalogTargets(item).Where(target => !_config.HasSellItem(item.Id, target.Hq, cid)).ToArray();
@@ -109,7 +126,7 @@ public sealed partial class ConfigWindow
                     RequestSellCatalogAddition(targets, cid);
                 ImGui.EndDisabled();
                 ImGui.TableSetColumnIndex(1); ImGui.TextUnformatted(item.Name);
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{item.Name} (#{item.Id})");
+                if (ImGui.IsItemHovered()) RrUi.InfoTooltip($"{item.Name} (#{item.Id})");
                 ImGui.TableSetColumnIndex(2); ImGui.TextUnformatted(item.Category);
                 var nq = _config.HasSellItem(item.Id, false, cid);
                 var hq = item.CanBeHq && _config.HasSellItem(item.Id, true, cid);
@@ -128,11 +145,11 @@ public sealed partial class ConfigWindow
         if (ImGui.BeginPopupModal("Confirm sell list additions", ImGuiWindowFlags.AlwaysAutoResize))
         {
             var sameCharacter = cid == _sellCatalogPendingCharacter && cid == _sellListEditingCharacter;
-            ImGui.TextWrapped($"Add {_sellCatalogPending.Length} item-quality entries to {GetCharacterDisplayName(_sellCatalogPendingCharacter, _config.Characters.GetValueOrDefault(_sellCatalogPendingCharacter))}'s sell list?");
-            ImGui.TextUnformatted("New entries use Min Inv 1 and Keep enabled. Existing settings stay unchanged.");
+            ImGui.TextWrapped($"Add {_sellCatalogPending.Select(target => target.Item.Id).Distinct().Count():N0} items ({_sellCatalogPending.Length:N0} NQ/HQ) to {GetCharacterDisplayName(_sellCatalogPendingCharacter, _config.Characters.GetValueOrDefault(_sellCatalogPendingCharacter))}'s sell list?");
+            ImGui.TextUnformatted("New items use Min Inv 1 and Keep enabled. Existing settings stay unchanged.");
             if (!sameCharacter) ImGui.TextUnformatted("Character changed; cancel and select items again.");
             ImGui.BeginDisabled(!sameCharacter);
-            if (ImGui.Button("Add entries"))
+            if (ImGui.Button("Add items"))
             {
                 ApplySellCatalogAddition(_sellCatalogPending, _sellCatalogPendingCharacter);
                 _sellCatalogPending = Array.Empty<SellCatalogTarget>();

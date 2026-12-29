@@ -72,6 +72,9 @@ public sealed class Configuration : IPluginConfiguration
     // Controls whether ImGui tooltips are shown while hovering configuration controls.
     public bool ShowTooltips { get; set; } = true;
 
+    // Retainer Repricer window palette ("emerald-gold" or "dalamud"). UI only.
+    public string UiTheme { get; set; } = "emerald-gold";
+
     // Randomizes character, retainer, and world labels shown only in the plugin UI.
     public bool RandomizeDisplayNames { get; set; }
 

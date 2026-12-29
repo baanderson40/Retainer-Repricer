@@ -1,4 +1,5 @@
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using RetainerRepricer.Services;
 using System;
@@ -34,6 +35,22 @@ public sealed class LogWindow : Window, IDisposable
     {
     }
 
+    private RrTheme? _pushedTheme;
+
+    public override void PreDraw()
+    {
+        _pushedTheme = RrTheme.Get(_plugin.Configuration.UiTheme);
+        _pushedTheme.Push();
+        base.PreDraw();
+    }
+
+    public override void PostDraw()
+    {
+        base.PostDraw();
+        _pushedTheme?.Pop();
+        _pushedTheme = null;
+    }
+
     public override void Draw()
     {
         DrawToolbar();
@@ -51,10 +68,10 @@ public sealed class LogWindow : Window, IDisposable
             ImGui.SetClipboardText(BuildVisibleLogText());
 
         if (ImGui.GetContentRegionAvail().X >= 130f) ImGui.SameLine();
-        ImGui.Checkbox("Auto-scroll", ref _autoScroll);
+        RrUi.Toggle("Auto-scroll", ref _autoScroll);
 
-        if (ImGui.GetContentRegionAvail().X >= 180f) ImGui.SameLine();
-        ImGui.SetNextItemWidth(160f);
+        if (ImGui.GetContentRegionAvail().X >= 180f * ImGuiHelpers.GlobalScale) ImGui.SameLine();
+        ImGui.SetNextItemWidth(160f * ImGuiHelpers.GlobalScale);
         if (ImGui.BeginCombo("Minimum level", _minimumLevel.ToString()))
         {
             foreach (PluginLogLevel level in Enum.GetValues<PluginLogLevel>())
@@ -84,7 +101,7 @@ public sealed class LogWindow : Window, IDisposable
                 if (entry.Level < _minimumLevel)
                     continue;
 
-                ImGui.PushStyleColor(ImGuiCol.Text, GetColor(entry.Level));
+                ImGui.PushStyleColor(ImGuiCol.Text, RrTheme.Current.LogColor(entry.Level));
                 ImGui.TextUnformatted($"{entry.TimestampUtc:HH:mm:ss.fff} [{GetLevelLabel(entry.Level)}] {entry.Message}");
                 ImGui.PopStyleColor();
             }
@@ -115,15 +132,6 @@ public sealed class LogWindow : Window, IDisposable
         return builder.ToString();
     }
 
-    private static Vector4 GetColor(PluginLogLevel level)
-        => level switch
-        {
-            PluginLogLevel.Error => new Vector4(0.95f, 0.35f, 0.35f, 1f),
-            PluginLogLevel.Warning => new Vector4(1f, 0.70f, 0.30f, 1f),
-            PluginLogLevel.Debug => new Vector4(0.75f, 0.82f, 1f, 1f),
-            PluginLogLevel.Verbose => new Vector4(0.68f, 0.68f, 0.68f, 1f),
-            _ => new Vector4(1f, 1f, 1f, 1f),
-        };
 
     private static string GetLevelLabel(PluginLogLevel level)
         => level switch

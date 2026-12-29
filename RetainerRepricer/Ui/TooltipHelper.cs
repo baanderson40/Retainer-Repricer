@@ -12,6 +12,11 @@ internal static class TooltipHelper
         if (string.IsNullOrWhiteSpace(text))
             return;
 
-        ImGui.SetTooltip(text);
+        // Wrap long sentences at a readable width; explicit line breaks still start new lines.
+        ImGui.BeginTooltip();
+        ImGui.PushTextWrapPos(ImGui.GetFontSize() * 35f);
+        ImGui.TextUnformatted(text);
+        ImGui.PopTextWrapPos();
+        ImGui.EndTooltip();
     }
 }

@@ -57,6 +57,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         Advanced,
         ItemBlocklists,
         BlocklistAssignments,
+        VendorItemList,
     }
 
     #endregion
@@ -73,7 +74,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         Flags = ImGuiWindowFlags.None;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new(520, 420),
+            MinimumSize = new(520, MinimumWindowHeight),
             MaximumSize = new(float.MaxValue, float.MaxValue),
         };
         Size = new(900, 680);
@@ -111,6 +112,58 @@ public sealed partial class ConfigWindow : Window, IDisposable
     #endregion
 
     #region Draw
+
+    private RrTheme? _pushedTheme;
+
+    public override void PreDraw()
+    {
+        _pushedTheme = RrTheme.Get(_config.UiTheme);
+        _pushedTheme.Push();
+        ApplyMinimumWidth();
+        base.PreDraw();
+    }
+
+    // Always-visible tabs, in draw order. Advanced is added to the measurement when it is shown.
+    private static readonly string[] FixedTabLabels =
+        ["MB Sell List", "Characters", "Item Blocklists", "Vendor Item List", "Settings"];
+    private const float MinimumWindowHeight = 420f;
+    private bool _configHadScrollbar;
+
+    /// <summary>
+    /// Minimum width fits the tab bar through Settings, with the same gap after Settings as the
+    /// window padding before MB Sell List. Measured with the active theme's style and font.
+    /// </summary>
+    private void ApplyMinimumWidth()
+    {
+        var style = ImGui.GetStyle();
+        var tabs = 0f;
+        var tabCount = 0;
+        foreach (var label in _config.ShowAdvancedSettingsTab ? [.. FixedTabLabels, "Advanced"] : FixedTabLabels)
+        {
+            // Matches ImGui's TabItemCalcSize for tabs without a close button.
+            tabs += ImGui.CalcTextSize(label).X + style.FramePadding.X * 2f + 1f;
+            tabCount++;
+        }
+        // Without this margin the tab bar overflows and shows scroll arrows that cover the last tab.
+        tabs += style.ItemInnerSpacing.X * (tabCount - 1) + 2f;
+        // A vertical scrollbar takes width from the content area, so reserve it while one is shown.
+        var scrollbar = _configHadScrollbar ? style.ScrollbarSize : 0f;
+        var width = MathF.Ceiling(tabs + style.WindowPadding.X * 2f + style.WindowBorderSize * 2f + scrollbar + 1f);
+        // Dalamud scales SizeConstraints by GlobalScale, so store the unscaled value.
+        var scale = Math.Max(0.01f, ImGuiHelpers.GlobalScale);
+        SizeConstraints = new WindowSizeConstraints
+        {
+            MinimumSize = new(width / scale, MinimumWindowHeight),
+            MaximumSize = new(float.MaxValue, float.MaxValue),
+        };
+    }
+
+    public override void PostDraw()
+    {
+        base.PostDraw();
+        _pushedTheme?.Pop();
+        _pushedTheme = null;
+    }
 
     public override void Draw()
     {
@@ -150,7 +203,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             ImGui.EndTabItem();
         }
 
-        if (ImGui.BeginTabItem("Vendor Item List"))
+        if (BeginFocusedTab("Vendor Item List", ConfigTabFocus.VendorItemList))
         {
             DrawVendorPreviewTab();
             ImGui.EndTabItem();
@@ -169,6 +222,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         ImGui.EndTabBar();
+        _configHadScrollbar = ImGui.GetScrollMaxY() > 0f;
     }
 
     #endregion
@@ -177,16 +231,30 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawSellListTab()
     {
-        if (!DrawSellListCharacterSelector()) return;
+        RrUi.BeginCard("sell_toolbar");
+        // The Add Items catalog opens at the toolbar's full width even though its button is compact.
+        var toolbarLeft = ImGui.GetCursorScreenPos().X;
+        var toolbarWidth = ImGui.GetContentRegionAvail().X;
+        if (!DrawSellListCharacterSelector())
+        {
+            RrUi.EndCard();
+            return;
+        }
         var currentCid = _sellListEditingCharacter;
+        var listCount = _config.GetSellListOrdered(currentCid).Count();
+        var rows = listCount > 0 ? BuildFilteredSellListRows(currentCid) : [];
         // Isolate active input and popup IDs when switching the editing target.
         ImGui.PushID($"sell_character_{currentCid}");
-        DrawSellListAddItems(currentCid);
+        ImGui.SameLine();
+        var countText = rows.Count == listCount
+            ? $"{listCount} item{(listCount == 1 ? string.Empty : "s")}"
+            : $"{rows.Count} of {listCount} items";
+        RrUi.Pill(countText, RrTheme.Current.Gold,
+            "Sell list entries for the selected character. Shows the filtered count while searching.", _config);
+        DrawSellListAddItems(currentCid, toolbarLeft, toolbarWidth);
         DrawSellListSearch();
-
-        var listCount = _config.GetSellListOrdered(currentCid).Count();
-
         DrawSellListActionRow(listCount, currentCid);
+        RrUi.EndCard();
 
         if (listCount == 0)
         {
@@ -196,12 +264,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             return;
         }
 
-        ImGui.Separator();
-        ImGui.Spacing();
-
-        var rows = BuildFilteredSellListRows(currentCid);
         var retainerNames = GetSellListRetainerNames(currentCid);
-        ImGui.TextDisabled($"{rows.Count} item(s) for selected character");
 
         DrawSellListTable(rows, listCount, retainerNames, currentCid, _config.EnablePerRetainerCaps, _forceCollapseSellListRows);
         _forceCollapseSellListRows = false;
@@ -210,8 +273,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawSellListActionRow(int totalItemCount, ulong cid)
     {
-        ImGui.Spacing();
-
         var startPos = ImGui.GetCursorPos();
         DrawSellListClearButtonInline(totalItemCount > 0, cid);
         var afterClearY = ImGui.GetCursorPosY();
@@ -225,7 +286,10 @@ public sealed partial class ConfigWindow : Window, IDisposable
         ImGui.SetCursorPos(new System.Numerics.Vector2(buttonX, startPos.Y));
         var statusBottom = DrawSellListUtilityButtons(buttonWidth, cid);
 
-        ImGui.SetCursorPosY(Math.Max(afterClearY, statusBottom));
+        // End at the tallest control's bottom (both values include one line gap) with a zero-size item,
+        // so the enclosing card doesn't count the trailing gap as content.
+        ImGui.SetCursorPosY(Math.Max(afterClearY, statusBottom) - ImGui.GetStyle().ItemSpacing.Y);
+        ImGui.Dummy(Vector2.Zero);
     }
 
     private void DrawRetainersTab()
@@ -235,39 +299,80 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawSettingsTab()
     {
-        ImGui.TextUnformatted("GENERAL & OVERLAY");
+        RrUi.BeginCard("settings_general", FontAwesomeIcon.Cog, "General & Overlay");
+        DrawThemeSetting();
         DrawPluginSettings();
-        ImGui.Separator();
-        ImGui.TextUnformatted("INVENTORY & LISTING");
+        RrUi.EndCard();
+
+        RrUi.BeginCard("settings_listing", FontAwesomeIcon.BoxOpen, "Inventory & Listing");
         DrawPerRetainerToggle();
         DrawAutoPruneSettings();
-        ImGui.Separator();
-        ImGui.TextUnformatted("PRICING");
+        RrUi.EndCard();
+
+        RrUi.BeginCard("settings_pricing", FontAwesomeIcon.Coins, "Pricing", "Universalis smart pricing");
         DrawPricingGateSettings();
-        ImGui.Separator();
-        ImGui.TextUnformatted("AUTORETAINER");
+        RrUi.EndCard();
+
+        RrUi.BeginCard("settings_autoretainer", FontAwesomeIcon.Robot, "AutoRetainer");
         DrawAutoRetainerSettings();
-        ImGui.Separator();
-        ImGui.TextUnformatted("DIAGNOSTICS");
+        RrUi.EndCard();
+
+        RrUi.BeginCard("settings_diagnostics", FontAwesomeIcon.Stethoscope, "Diagnostics");
         DrawAdvancedTabToggle();
         DrawOpenLogsButton();
+        RrUi.EndCard();
+    }
+
+    private void DrawThemeSetting()
+    {
+        var current = RrTheme.Get(_config.UiTheme);
+        ImGui.SetNextItemWidth(190f * ImGuiHelpers.GlobalScale);
+        if (ImGui.BeginCombo("Theme##rr_ui_theme", current.Label))
+        {
+            foreach (var theme in RrTheme.All)
+            {
+                var isSelected = theme.Id == current.Id;
+                if (ImGui.Selectable(theme.Label, isSelected) && !isSelected)
+                {
+                    _config.UiTheme = theme.Id;
+                    SaveConfig();
+                }
+
+                if (isSelected)
+                    ImGui.SetItemDefaultFocus();
+            }
+
+            ImGui.EndCombo();
+        }
+
+        if (ImGui.IsItemHovered())
+            TooltipHelper.Show(_config,
+                "Colours for Retainer Repricer windows. Emerald & Gold matches the plugin icon; Dalamud keeps the default Dalamud colours. Both use the same compact layout.");
     }
 
     private void DrawAdvancedTab()
     {
+        RrUi.BeginCard("adv_overlay", FontAwesomeIcon.ArrowsAlt, "Overlay positioning");
         DrawAdvancedOverlaySection();
-        ImGui.Spacing();
+        RrUi.EndCard();
+        RrUi.BeginCard("adv_pricing", FontAwesomeIcon.Percentage, "Pricing aggression");
         DrawAdvancedPricingSection();
-        ImGui.Spacing();
+        RrUi.EndCard();
+        RrUi.BeginCard("adv_automation", FontAwesomeIcon.Stopwatch, "Automation pacing");
         DrawAdvancedAutomationSection();
-        ImGui.Spacing();
+        RrUi.EndCard();
+        RrUi.BeginCard("adv_market", FontAwesomeIcon.Store, "Market board timing");
         DrawAdvancedMarketTimingSection();
-        ImGui.Spacing();
+        RrUi.EndCard();
+        RrUi.BeginCard("adv_hq", FontAwesomeIcon.Filter, "HQ filter timing");
         DrawAdvancedHqTimingSection();
-        ImGui.Spacing();
+        RrUi.EndCard();
+        RrUi.BeginCard("adv_smartsort", FontAwesomeIcon.SortAmountDown, "Smart sort tuning");
         DrawAdvancedSmartSortSection();
-        ImGui.Spacing();
+        RrUi.EndCard();
+        RrUi.BeginCard("adv_reset", FontAwesomeIcon.Undo, "Reset");
         DrawAdvancedResetControls();
+        RrUi.EndCard();
     }
 
     #endregion
@@ -276,11 +381,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawSellListSearch()
     {
-        ImGui.Spacing();
-        ImGui.TextUnformatted("Search");
         ImGui.SetNextItemWidth(-1);
         ImGui.InputTextWithHint("##sell_search", "Filter by item name...", ref _sellListSearch, 128);
-        ImGui.Spacing();
     }
 
     private void DrawSellListClearButtonInline(bool hasItems, ulong cid)
@@ -426,23 +528,28 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 new System.Numerics.Vector2(0, tableHeight)))
             return;
 
-        ImGui.TableSetupColumn("Priority", ImGuiTableColumnFlags.WidthFixed, 60f);
+        // Fixed columns are sized from their content at the current scale so centred controls fit.
+        var tableStyle = ImGui.GetStyle();
+        var numberBoxWidth = MathF.Ceiling(ImGui.CalcTextSize("9999").X + tableStyle.FramePadding.X * 2f);
+        var trashIcon = FontAwesomeIcon.Trash.ToIconString();
+        ImGui.PushFont(UiBuilder.IconFont);
+        var removeWidth = MathF.Ceiling(ImGui.CalcTextSize(trashIcon).X + tableStyle.FramePadding.X * 2f);
+        ImGui.PopFont();
+        ImGui.TableSetupColumn("Priority", ImGuiTableColumnFlags.WidthFixed,
+            Math.Max(numberBoxWidth, ImGui.CalcTextSize("Priority").X) + 2f);
         ImGui.TableSetupColumn("Item", ImGuiTableColumnFlags.WidthStretch);
-        ImGui.TableSetupColumn("Min Inv", ImGuiTableColumnFlags.WidthFixed, 60f);
-        ImGui.TableSetupColumn("Keep", ImGuiTableColumnFlags.WidthFixed, 50f);
-        ImGui.TableSetupColumn("##remove", ImGuiTableColumnFlags.WidthFixed, 30f);
+        ImGui.TableSetupColumn("Min Inv", ImGuiTableColumnFlags.WidthFixed,
+            Math.Max(numberBoxWidth, ImGui.CalcTextSize("Min Inv").X) + 2f);
+        ImGui.TableSetupColumn("Keep", ImGuiTableColumnFlags.WidthFixed,
+            Math.Max(ImGui.GetFrameHeight(), ImGui.CalcTextSize("Keep").X) + 2f);
+        ImGui.TableSetupColumn("##remove", ImGuiTableColumnFlags.WidthFixed, removeWidth);
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableNextRow(ImGuiTableRowFlags.Headers);
-        ImGui.TableSetColumnIndex(0);
-        DrawHeaderLabel("Priority", center: true);
-        ImGui.TableSetColumnIndex(1);
-        DrawHeaderLabel("Item", center: false);
-        ImGui.TableSetColumnIndex(2);
-        DrawHeaderLabel("Min Inv", center: true);
-        ImGui.TableSetColumnIndex(3);
-        DrawHeaderLabel("Keep", center: true);
-        ImGui.TableSetColumnIndex(4);
-        DrawHeaderLabel(string.Empty, center: true);
+        RrUi.BeginHeaderRow();
+        RrUi.HeaderCell(0, "Priority", center: true);
+        RrUi.HeaderCell(1, "Item", center: false);
+        RrUi.HeaderCell(2, "Min Inv", center: true);
+        RrUi.HeaderCell(3, "Keep", center: true);
+        RrUi.HeaderCell(4, string.Empty, center: true);
 
         (uint itemId, bool isHq)? removeKey = null;
         var priorityChanges = new System.Collections.Generic.List<(uint itemId, bool isHq, int newOrder)>();
@@ -458,8 +565,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             // Column 0: Priority input
             ImGui.TableSetColumnIndex(0);
             var priorityValue = e.SortOrder > 0 ? e.SortOrder : (rowIndex + 1);
-            var priorityColumnWidth = ImGui.GetColumnWidth();
-            var priorityInputWidth = Math.Clamp(priorityColumnWidth - 8f, 30f, 70f);
+            var priorityInputWidth = numberBoxWidth;
             BeginCenteredElement(priorityInputWidth);
             ImGui.SetNextItemWidth(priorityInputWidth);
             var priorityTooltip = smartSortActive
@@ -469,11 +575,11 @@ public sealed partial class ConfigWindow : Window, IDisposable
             if (smartSortActive)
                 ImGui.BeginDisabled();
 
-            ImGui.InputInt(
+            RrUi.InputNumber(
                 $"##priority_{e.ItemId}_{(e.IsHq ? 1 : 0)}",
                 ref priorityValue,
-                0,
-                0);
+                1,
+                Math.Max(1, totalItemCount));
 
             if (smartSortActive)
             {
@@ -504,8 +610,12 @@ public sealed partial class ConfigWindow : Window, IDisposable
             var buttonMin = ImGui.GetItemRectMin();
             var buttonMax = ImGui.GetItemRectMax();
             var buttonStyle = ImGui.GetStyle();
-            var textColor = ImGui.GetColorU32(ImGuiCol.Text);
-            var arrow = "▼";
+            // This row's popup is open: mark its name and arrow in gold.
+            var capsPopupOpen = ImGui.IsPopupOpen("##sell_item_caps");
+            var textColor = capsPopupOpen
+                ? ImGui.GetColorU32(RrTheme.Current.Gold)
+                : ImGui.GetColorU32(ImGuiCol.Text);
+            var arrow = capsPopupOpen ? "▲" : "▼";
             var arrowSize = ImGui.CalcTextSize(arrow);
             var textSize = ImGui.CalcTextSize(displayName);
             var arrowX = buttonMax.X - buttonStyle.FramePadding.X - arrowSize.X;
@@ -540,8 +650,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
                     ImGui.CloseCurrentPopup();
                 else
                 {
-                    ImGui.TextWrapped(displayName);
-                    ImGui.Separator();
+                    // The row's Item button (gold while open) names the item, so the popup has no title.
                     DrawRetainerCapEditor(e, retainerNames, currentCid);
                 }
                 ImGui.EndPopup();
@@ -551,14 +660,14 @@ public sealed partial class ConfigWindow : Window, IDisposable
             ImGui.TableSetColumnIndex(2);
 
             var s = e.MinCountToSell.ToString();
-            var minColumnWidth = ImGui.GetColumnWidth();
-            var minInputWidth = Math.Clamp(minColumnWidth - 8f, 30f, 70f);
+            var minInputWidth = numberBoxWidth;
             var hasRetainers = retainerNames.Count > 0;
             var anyStacksCustom = perRetainerEnabled && hasRetainers && AnyRetainerUsesCustomStack(e, retainerNames, currentCid);
 
             if (anyStacksCustom)
             {
-                BeginCenteredElement(minInputWidth);
+                ImGui.AlignTextToFramePadding();
+                BeginCenteredElement(ImGui.CalcTextSize("—").X);
                 ImGui.TextDisabled("—");
                 if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                     TooltipHelper.Show(_config, "Per-retainer stack sizes are active. Set all stacks to 0 to edit the minimum inventory threshold.");
@@ -590,8 +699,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             // Column 3: Preserve toggle
             ImGui.TableSetColumnIndex(3);
             var preserveValue = e.PreserveFromAutoPrune;
-            BeginCenteredElement(30f);
-            if (ImGui.Checkbox("##preserve", ref preserveValue))
+            if (DrawCenteredCheckbox("##preserve", ref preserveValue))
             {
                 e.PreserveFromAutoPrune = preserveValue;
                 Plugin.Log.Information("[RR][Config] Sell item preserve flag updated itemId={ItemId} HQ={IsHq} preserve={Preserve}", e.ItemId, e.IsHq, preserveValue);
@@ -603,9 +711,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
             // Column 4: Remove button
             ImGui.TableSetColumnIndex(4);
-            var trashIcon = FontAwesomeIcon.Trash.ToIconString();
             ImGui.PushFont(UiBuilder.IconFont);
-            var removeWidth = ImGui.CalcTextSize(trashIcon).X + (ImGui.GetStyle().FramePadding.X * 2f);
             BeginCenteredElement(removeWidth);
             if (ImGui.Button($"{trashIcon}##sell_{e.ItemId}_{(e.IsHq ? 1 : 0)}", new System.Numerics.Vector2(removeWidth, 0f)))
                 removeKey = (e.ItemId, e.IsHq);
@@ -650,7 +756,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void DrawRetainerCapEditor(Configuration.SellListEntry entry, System.Collections.Generic.IReadOnlyList<string> retainerNames, ulong currentCid)
     {
         ImGui.PushID($"retainer_caps_{entry.ItemId}_{(entry.IsHq ? 1 : 0)}");
-        ImGui.Spacing();
 
         if (retainerNames.Count == 0)
         {
@@ -666,19 +771,20 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 3,
                 ImGuiTableFlags.RowBg |
                 ImGuiTableFlags.BordersInnerH |
-                ImGuiTableFlags.BordersOuter |
+                ImGuiTableFlags.BordersV |
                 ImGuiTableFlags.SizingStretchSame))
         {
+            // Snug 4-digit boxes (stack size can reach 9999), centred in columns sized for the current scale.
+            var boxWidth = MathF.Ceiling(ImGui.CalcTextSize("9999").X + ImGui.GetStyle().FramePadding.X * 2f);
             ImGui.TableSetupColumn("Retainer", ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn("Sell limit", ImGuiTableColumnFlags.WidthFixed, 75f);
-            ImGui.TableSetupColumn("Stack size", ImGuiTableColumnFlags.WidthFixed, 75f);
-            ImGui.TableNextRow(ImGuiTableRowFlags.Headers);
-            ImGui.TableSetColumnIndex(0);
-            ImGui.TextUnformatted("Retainer");
-            ImGui.TableSetColumnIndex(1);
-            DrawHeaderLabel("Sell limit", center: true);
-            ImGui.TableSetColumnIndex(2);
-            DrawHeaderLabel("Stack size", center: true);
+            ImGui.TableSetupColumn("Sell limit", ImGuiTableColumnFlags.WidthFixed,
+                Math.Max(boxWidth, ImGui.CalcTextSize("Sell limit").X) + 2f);
+            ImGui.TableSetupColumn("Stack size", ImGuiTableColumnFlags.WidthFixed,
+                Math.Max(boxWidth, ImGui.CalcTextSize("Stack size").X) + 2f);
+            RrUi.BeginHeaderRow();
+            RrUi.HeaderCell(0, "Retainer", center: false);
+            RrUi.HeaderCell(1, "Sell limit", center: true);
+            RrUi.HeaderCell(2, "Stack size", center: true);
 
             for (var i = 0; i < retainerNames.Count; i++)
             {
@@ -688,17 +794,18 @@ public sealed partial class ConfigWindow : Window, IDisposable
                     : GetRetainerDisplayName(currentCid, name);
                 ImGui.TableNextRow();
                 ImGui.TableSetColumnIndex(0);
+                ImGui.AlignTextToFramePadding();
                 ImGui.TextUnformatted(label);
 
                 ImGui.TableSetColumnIndex(1);
                 var capValue = entry.GetRetainerCapOrDefault(currentCid, name);
                 var editorValue = capValue;
                 ImGui.PushID(i);
-                BeginCenteredElement(60f);
-                ImGui.SetNextItemWidth(60f);
-                if (ImGui.InputInt("##cap", ref editorValue))
+                BeginCenteredElement(boxWidth);
+                ImGui.SetNextItemWidth(boxWidth);
+                if (RrUi.InputNumber("##cap", ref editorValue, 0, Configuration.RetainerCapMax))
                 {
-                    var clamped = Math.Clamp(editorValue, 0, Configuration.RetainerCapMax);
+                    var clamped = editorValue;
                     if (clamped != capValue)
                     {
                         entry.SetRetainerCap(currentCid, name, clamped);
@@ -718,11 +825,11 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 if (stackDisabled)
                     ImGui.BeginDisabled();
 
-                BeginCenteredElement(60f);
-                ImGui.SetNextItemWidth(60f);
-                if (ImGui.InputInt("##stack", ref stackEditorValue))
+                BeginCenteredElement(boxWidth);
+                ImGui.SetNextItemWidth(boxWidth);
+                if (RrUi.InputNumber("##stack", ref stackEditorValue, 0, stackCap))
                 {
-                    var clampedStack = Math.Clamp(stackEditorValue, 0, stackCap);
+                    var clampedStack = stackEditorValue;
                     if (clampedStack != stackValue)
                     {
                         entry.SetRetainerStackSize(currentCid, name, clampedStack, stackCap);
@@ -861,10 +968,25 @@ public sealed partial class ConfigWindow : Window, IDisposable
                     var textSize = ImGui.CalcTextSize(label);
                     var arrowX = buttonMax.X - buttonStyle.FramePadding.X - arrowSize.X;
                     var textMin = new Vector2(buttonMin.X + buttonStyle.FramePadding.X, buttonMin.Y);
-                    var textMax = new Vector2(
-                        Math.Max(textMin.X, arrowX - buttonStyle.ItemInnerSpacing.X),
-                        buttonMax.Y);
                     var drawList = ImGui.GetWindowDrawList();
+                    // Status pills sit right-aligned before the arrow; drop them when the name needs the room.
+                    var pillRight = arrowX - buttonStyle.ItemInnerSpacing.X;
+                    var minNameWidth = Math.Min(textSize.X, 120f * ImGuiHelpers.GlobalScale);
+                    var headerPills = GetCharacterHeaderPills(row.Settings, row.RetainerNames.Count).ToList();
+                    foreach (var (pillText, pillColor, _) in headerPills)
+                    {
+                        var pillSize = RrUi.PillSize(pillText);
+                        var pillLeft = pillRight - pillSize.X;
+                        if (pillLeft - buttonStyle.ItemInnerSpacing.X < textMin.X + minNameWidth)
+                            break;
+                        RrUi.DrawPill(drawList,
+                            new Vector2(pillLeft, buttonMin.Y + (dropdownHeight - pillSize.Y) * 0.5f),
+                            pillText, pillColor);
+                        pillRight = pillLeft - buttonStyle.ItemInnerSpacing.X;
+                    }
+                    var textMax = new Vector2(
+                        Math.Max(textMin.X, pillRight),
+                        buttonMax.Y);
                     drawList.PushClipRect(textMin, textMax, true);
                     drawList.AddText(
                         new Vector2(textMin.X, buttonMin.Y + (dropdownHeight - textSize.Y) * 0.5f),
@@ -876,7 +998,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
                         textColor,
                         arrow);
                     if (ImGui.IsItemHovered())
-                        TooltipHelper.Show(_config, label);
+                        TooltipHelper.Show(_config, DescribeCharacterHeaderPills(label, headerPills));
                     dropdownAnchors[data.CID] = (dropdownId, dropdownPosition, dropdownWidth, dropdownHeight);
 
                     ImGui.TableSetColumnIndex(2);
@@ -932,27 +1054,90 @@ public sealed partial class ConfigWindow : Window, IDisposable
         DrawBlacklistSection();
     }
 
+    /// <summary>Read-only status pills for a character header, most important first (drawn right to left).</summary>
+    private IEnumerable<(string Text, Vector4 Color, string Description)> GetCharacterHeaderPills(
+        Configuration.CharacterSettings character,
+        int retainerCount)
+    {
+        yield return RetainerCountPill(retainerCount);
+        if (character.ProcessAfterAutoRetainer && _plugin.AutoRetainerAvailable)
+            yield return AutoRetainerPill();
+        if (character.AutoListInventoryItems)
+            yield return AutoListPill();
+        var blocklists = character.AutoListBlocklistIds?.Count ?? 0;
+        if (blocklists > 0)
+            yield return BlocklistPill(blocklists);
+        var vendorLists = character.VendorAllowlistIds?.Count ?? 0;
+        if (vendorLists > 0)
+            yield return VendorListPill(vendorLists, character.AutoSellVendorLists);
+    }
+
+    // Shared pill definitions: the header and the matching tags in the dropdown use the same text and colour.
+    // Off-state pills (dropdown tags only) use the muted colour; the header shows only enabled pills.
+    private static (string Text, Vector4 Color, string Description) RetainerCountPill(int count)
+        => ($"{count} ret.", RrTheme.Current.Dim, $"{count} retainer{(count == 1 ? string.Empty : "s")}");
+
+    private static (string Text, Vector4 Color, string Description) AutoRetainerPill(bool on = true)
+        => ("AR", on ? RrTheme.Current.Jade : RrTheme.Current.Dim, "runs after AutoRetainer");
+
+    private static (string Text, Vector4 Color, string Description) AutoListPill(bool on = true)
+        => ("AL", on ? RrTheme.Current.Gold : RrTheme.Current.Dim, "Auto-List");
+
+    private static (string Text, Vector4 Color, string Description) BlocklistPill(int count)
+        => ($"{count} BL", count > 0 ? RrTheme.Current.Warn : RrTheme.Current.Dim,
+            $"{count} blocklist{(count == 1 ? string.Empty : "s")} assigned");
+
+    // Turns copper-red when auto-sell is on: applying a list may start an irreversible NPC sale.
+    private static (string Text, Vector4 Color, string Description) VendorListPill(int count, bool autoSell)
+        => ($"{count} VL",
+            count == 0 ? RrTheme.Current.Dim : autoSell ? RrTheme.Current.Bad : RrTheme.Current.Jade,
+            $"{count} vendor list{(count == 1 ? string.Empty : "s")} assigned{(autoSell ? ", auto-sell on" : string.Empty)}");
+
+    private static (string Text, Vector4 Color, string Description) AutoSellPill(bool on)
+        => ("AS", on ? RrTheme.Current.Bad : RrTheme.Current.Dim, "auto-sell when a vendor list is applied");
+
+    /// <summary>Tooltip for a dropdown tag: what it means and when the header shows it.</summary>
+    private static string DescribeSettingTag((string Text, Vector4 Color, string Description) pill, bool alwaysOnHeader)
+        => $"{pill.Text}: {pill.Description}\n" +
+           (alwaysOnHeader ? "Always shown on the character header." : "Shown on the character header when on.");
+
+    /// <summary>Right-pinned, always-visible dropdown tag matching a character header pill.</summary>
+    private void DrawSettingTag((string Text, Vector4 Color, string Description) pill, bool frameAligned, bool alwaysOnHeader = false)
+        => RrUi.RightAlignedPill(pill.Text, pill.Color, frameAligned, DescribeSettingTag(pill, alwaysOnHeader), _config);
+
+    /// <summary>Header tooltip: character name, then each pill in on-screen (left-to-right) order.</summary>
+    private static string DescribeCharacterHeaderPills(
+        string label,
+        IReadOnlyList<(string Text, Vector4 Color, string Description)> pills)
+    {
+        var lines = pills.AsEnumerable().Reverse().Select(pill => $"{pill.Text}: {pill.Description}");
+        return $"{label}\n{string.Join("\n", lines)}";
+    }
+
     private void DrawCharacterSettingsPopup(
         ulong cid,
         Configuration.CharacterSettings character,
         List<string> names)
     {
-        ImGui.TextUnformatted("AUTOMATION");
+        RrUi.BeginCard("character_automation", FontAwesomeIcon.Robot, "Automation");
         var processAfterAutoRetainer = character.ProcessAfterAutoRetainer;
         if (!_plugin.AutoRetainerAvailable)
             ImGui.BeginDisabled();
-        if (ImGui.Checkbox("Process after AutoRetainer", ref processAfterAutoRetainer))
+        if (RrUi.Toggle("Process after AutoRetainer", ref processAfterAutoRetainer))
         {
             character.ProcessAfterAutoRetainer = processAfterAutoRetainer;
             SaveConfig();
         }
+        var processToggleHovered = ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled);
+        // Drawn inside the disabled block, so it dims with the switch when AutoRetainer is unavailable.
+        DrawSettingTag(AutoRetainerPill(processAfterAutoRetainer && _plugin.AutoRetainerAvailable), frameAligned: true);
         if (!_plugin.AutoRetainerAvailable)
         {
-            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            if (processToggleHovered)
                 TooltipHelper.Show(_config, "AutoRetainer is required for automatic post-processing.");
             ImGui.EndDisabled();
         }
-        else if (ImGui.IsItemHovered())
+        else if (processToggleHovered)
         {
             TooltipHelper.Show(
                 _config,
@@ -962,7 +1147,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
         DrawAutoListSettings(character);
         var returnLowValueListings = character.ReturnLowValueListingsToInventory;
-        if (ImGui.Checkbox($"Return low-value listings to inventory##low-value-{cid}", ref returnLowValueListings))
+        if (RrUi.Toggle($"Return low-value listings to inventory##low-value-{cid}", ref returnLowValueListings))
         {
             character.ReturnLowValueListingsToInventory = returnLowValueListings;
             SaveConfig();
@@ -974,26 +1159,58 @@ public sealed partial class ConfigWindow : Window, IDisposable
         if (returnLowValueListings)
         {
             var minimumListedStackValue = character.MinimumListedStackValueToKeep;
-            ImGui.SetNextItemWidth(130f);
-            if (ImGui.InputInt($"Minimum value##low-value-threshold-{cid}", ref minimumListedStackValue))
+            ImGui.SetNextItemWidth(130f * ImGuiHelpers.GlobalScale);
+            if (RrUi.InputNumber($"Minimum value##low-value-threshold-{cid}", ref minimumListedStackValue, 1, 999_999_999))
             {
-                character.MinimumListedStackValueToKeep = Math.Clamp(minimumListedStackValue, 1, 999_999_999);
+                character.MinimumListedStackValueToKeep = minimumListedStackValue;
                 SaveConfig();
             }
             if (ImGui.IsItemHovered())
                 TooltipHelper.Show(_config,
                     "A listing is returned only when final proposed unit price × listed quantity is below this value.");
         }
-        ImGui.Separator();
-        ImGui.TextUnformatted("ITEM RULES");
-        var assignedBlocklists = character.AutoListBlocklistIds?.Count ?? 0;
-        var effectiveBlocks = _config.GetEffectiveAutoListBlocklist(cid).Count;
-        ImGui.TextWrapped($"Blocklists: {assignedBlocklists} assigned · {effectiveBlocks} effective items");
-        if (ImGui.Button($"Manage##blocklists-{cid}", new Vector2(-1f, 0f)))
-            OpenBlocklistsForCharacter(cid);
+        RrUi.EndCard();
 
-        ImGui.Separator();
-        ImGui.TextUnformatted("RETAINERS");
+        RrUi.BeginCard("character_item_rules", FontAwesomeIcon.Ban, "Item rules");
+        var assignedBlocklists = character.AutoListBlocklistIds?.Count ?? 0;
+        var effectiveBlocks = _config.GetEffectiveAutoListBlocklist(cid).Select(key => (uint)(key >> 1)).Distinct().Count();
+        var blocklistPill = BlocklistPill(assignedBlocklists);
+        // Wrap before the right-pinned tag so the two never overlap in a narrow dropdown.
+        // Truncate before the right-pinned tag so the two never overlap in a narrow dropdown.
+        RrUi.TruncatedText($"Blocklists: {assignedBlocklists:N0} assigned · {effectiveBlocks:N0} effective items",
+            RrUi.ContentRight() - RrUi.PillSize(blocklistPill.Text).X - ImGui.GetStyle().ItemSpacing.X);
+        DrawSettingTag(blocklistPill, frameAligned: false);
+
+        var assignedVendorLists = character.VendorAllowlistIds?.Count ?? 0;
+        var effectiveVendor = _config.GetEffectiveVendorAllowlist(cid).Select(key => (uint)(key >> 1)).Distinct().Count();
+        var vendorPill = VendorListPill(assignedVendorLists, character.AutoSellVendorLists);
+        RrUi.TruncatedText($"Vendor lists: {assignedVendorLists:N0} assigned · {effectiveVendor:N0} effective items",
+            RrUi.ContentRight() - RrUi.PillSize(vendorPill.Text).X - ImGui.GetStyle().ItemSpacing.X);
+        DrawSettingTag(vendorPill, frameAligned: false);
+
+        var autoSell = character.AutoSellVendorLists;
+        if (RrUi.Toggle($"Auto-sell when a vendor list is applied##auto-sell-{cid}", ref autoSell))
+        {
+            character.AutoSellVendorLists = autoSell;
+            SaveConfig();
+        }
+        if (ImGui.IsItemHovered())
+            TooltipHelper.Show(_config, VendorAutoSellTooltip);
+        RrUi.RightAlignedPill(AutoSellPill(autoSell).Text, AutoSellPill(autoSell).Color, frameAligned: true,
+            "AS: auto-sell when a vendor list is applied\nShown on the character header as a red VL tag when on.", _config);
+
+        var halfWidth = Math.Max(1f, (RrUi.AvailableWidth() - ImGui.GetStyle().ItemSpacing.X) * 0.5f);
+        if (ImGui.Button($"Manage blocklists##blocklists-{cid}", new Vector2(halfWidth, 0f)))
+            OpenBlocklistsForCharacter(cid);
+        ImGui.SameLine();
+        if (ImGui.Button($"Manage vendor lists##vendor-lists-{cid}", new Vector2(halfWidth, 0f)))
+            OpenVendorListsForCharacter(cid);
+        RrUi.EndCard();
+
+        var retainerPill = RetainerCountPill(names.Count);
+        RrUi.BeginCard("character_retainers", FontAwesomeIcon.Users, "Retainers",
+            pill: retainerPill.Text, pillColor: retainerPill.Color,
+            pillTooltip: DescribeSettingTag(retainerPill, alwaysOnHeader: true), config: _config);
         if (names.Count == 0)
             ImGui.TextDisabled("No retainers are known for this character.");
         else
@@ -1002,24 +1219,26 @@ public sealed partial class ConfigWindow : Window, IDisposable
             ImGui.Spacing();
             DrawRetainerTable(names, cid);
         }
+        RrUi.EndCard();
     }
 
     private void DrawAutoListSettings(Configuration.CharacterSettings character)
     {
         var enabled = character.AutoListInventoryItems;
-        if (ImGui.Checkbox("Automatically list eligible items", ref enabled))
+        if (RrUi.Toggle("Automatically list eligible items", ref enabled))
         {
             character.AutoListInventoryItems = enabled;
             SaveConfig();
         }
+        DrawSettingTag(AutoListPill(enabled), frameAligned: true);
 
         if (enabled)
         {
             var minimum = character.AutoListMinimumStackValue;
-            ImGui.SetNextItemWidth(130f);
-            if (ImGui.InputInt("Minimum value##auto-list-threshold", ref minimum))
+            ImGui.SetNextItemWidth(130f * ImGuiHelpers.GlobalScale);
+            if (RrUi.InputNumber("Minimum value##auto-list-threshold", ref minimum, 1, 999_999_999))
             {
-                character.AutoListMinimumStackValue = Math.Clamp(minimum, 1, 999_999_999);
+                character.AutoListMinimumStackValue = minimum;
                 SaveConfig();
             }
             if (ImGui.IsItemHovered())
@@ -1080,7 +1299,9 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 ImGuiTableFlags.RowBg |
                 ImGuiTableFlags.BordersInnerH |
                 ImGuiTableFlags.BordersOuter |
-                ImGuiTableFlags.SizingStretchSame))
+                ImGuiTableFlags.SizingStretchSame,
+                // Stop at the card's inner edge when drawn inside a card.
+                new Vector2(RrUi.AvailableWidth(), 0f)))
             return;
 
         ImGui.TableSetupColumn("Enable", ImGuiTableColumnFlags.WidthFixed, 45f);
@@ -1089,17 +1310,12 @@ public sealed partial class ConfigWindow : Window, IDisposable
         ImGui.TableSetupColumn("Sell", ImGuiTableColumnFlags.WidthFixed, 45f);
         ImGui.TableSetupColumn("##remove", ImGuiTableColumnFlags.WidthFixed, 30f);
 
-        ImGui.TableNextRow(ImGuiTableRowFlags.Headers);
-        ImGui.TableSetColumnIndex(0);
-        DrawHeaderLabel("Enable", center: true);
-        ImGui.TableSetColumnIndex(1);
-        DrawHeaderLabel("Retainer", center: false);
-        ImGui.TableSetColumnIndex(2);
-        DrawHeaderLabel("Reprice", center: true);
-        ImGui.TableSetColumnIndex(3);
-        DrawHeaderLabel("Sell", center: true);
-        ImGui.TableSetColumnIndex(4);
-        DrawHeaderLabel(string.Empty, center: true);
+        RrUi.BeginHeaderRow();
+        RrUi.HeaderCell(0, "Enable", center: true);
+        RrUi.HeaderCell(1, "Retainer", center: false);
+        RrUi.HeaderCell(2, "Reprice", center: true);
+        RrUi.HeaderCell(3, "Sell", center: true);
+        RrUi.HeaderCell(4, string.Empty, center: true);
 
         for (var row = 0; row < names.Count; row++)
         {
@@ -1354,22 +1570,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
         return ImGui.Checkbox(id, ref value);
     }
 
-    private static void DrawHeaderLabel(string label, bool center)
-    {
-        if (!center)
-        {
-            ImGui.TextUnformatted(label);
-            return;
-        }
-
-        var columnWidth = ImGui.GetColumnWidth();
-        var textWidth = ImGui.CalcTextSize(label).X;
-        var startPos = ImGui.GetCursorPos();
-        var desiredX = startPos.X + Math.Max(0f, (columnWidth - textWidth) * 0.5f);
-        ImGui.SetCursorPosX(desiredX);
-        ImGui.TextUnformatted(label);
-    }
-
     private static void BeginCenteredElement(float elementWidth)
     {
         var columnWidth = ImGui.GetColumnWidth();
@@ -1402,7 +1602,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void DrawPluginSettings()
     {
         var enabled = _config.PluginEnabled;
-        if (ImGui.Checkbox("Enable plugin functionality", ref enabled))
+        if (RrUi.Toggle("Enable plugin functionality", ref enabled))
         {
             _config.PluginEnabled = enabled;
 
@@ -1424,7 +1624,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
         // Overlay toggle is separate from PluginEnabled, but PluginEnabled still gates display.
         var overlayEnabled = _config.OverlayEnabled;
-        if (ImGui.Checkbox("Enable overlay window", ref overlayEnabled))
+        if (RrUi.Toggle("Enable overlay window", ref overlayEnabled))
         {
             _config.OverlayEnabled = overlayEnabled;
             Plugin.Log.Information("[RR][Config] Overlay enabled={Enabled}", overlayEnabled);
@@ -1439,7 +1639,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         var randomizeDisplayNames = _config.RandomizeDisplayNames;
-        if (ImGui.Checkbox("Randomize character, retainer, and world names", ref randomizeDisplayNames))
+        if (RrUi.Toggle("Randomize character, retainer, and world names", ref randomizeDisplayNames))
         {
             _config.RandomizeDisplayNames = randomizeDisplayNames;
             SaveConfig();
@@ -1449,7 +1649,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 "Use session-only aliases in Retainer Repricer UI. Logs, diagnostics, saved names, and game UI are unchanged. Aliases refresh when the plugin reloads.");
 
         var showContextPopup = _config.EnableContextMenuPopup;
-        if (ImGui.Checkbox("Show context menu add popup", ref showContextPopup))
+        if (RrUi.Toggle("Show context menu add popup", ref showContextPopup))
         {
             _config.EnableContextMenuPopup = showContextPopup;
             Plugin.Log.Information("[RR][Config] Context popup enabled={Enabled}", showContextPopup);
@@ -1467,7 +1667,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         DrawContextMenuQuickListModifierSetting();
 
         var showTooltips = _config.ShowTooltips;
-        if (ImGui.Checkbox("Show UI tooltips", ref showTooltips))
+        if (RrUi.Toggle("Show UI tooltips", ref showTooltips))
         {
             _config.ShowTooltips = showTooltips;
             SaveConfig();
@@ -1479,7 +1679,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         var closeRetainerList = _config.CloseRetainerListAddon;
-        if (ImGui.Checkbox("Close Retainer List when finished", ref closeRetainerList))
+        if (RrUi.Toggle("Close Retainer List when finished", ref closeRetainerList))
         {
             _config.CloseRetainerListAddon = closeRetainerList;
             SaveConfig();
@@ -1505,7 +1705,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         var preview = GetContextMenuQuickAddModifierLabel(modifier);
-        ImGui.SetNextItemWidth(190f);
+        ImGui.SetNextItemWidth(190f * ImGuiHelpers.GlobalScale);
         if (ImGui.BeginCombo("Quick add modifier key", preview))
         {
             foreach (var option in QuickAddModifierOptions)
@@ -1544,7 +1744,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         var preview = GetContextMenuQuickListModifierLabel(modifier);
-        ImGui.SetNextItemWidth(190f);
+        ImGui.SetNextItemWidth(190f * ImGuiHelpers.GlobalScale);
         if (ImGui.BeginCombo("Quick list modifier key", preview))
         {
             foreach (var option in QuickListModifierOptions)
@@ -1576,7 +1776,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void DrawPerRetainerToggle()
     {
         var enabled = _config.EnablePerRetainerCaps;
-        if (ImGui.Checkbox("Enable per-retainer sell limits", ref enabled))
+        if (RrUi.Toggle("Enable per-retainer sell limits", ref enabled))
         {
             _config.EnablePerRetainerCaps = enabled;
             Plugin.Log.Information("[RR][Config] Per-retainer sell limits enabled={Enabled}", enabled);
@@ -1618,12 +1818,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawPricingGateSettings()
     {
-        ImGui.TextUnformatted("Universalis smart pricing");
-        if (ImGui.IsItemHovered())
-            TooltipHelper.Show(_config, "Requires Universalis data to guard repricing and handle empty boards.");
-
         var useUniversalis = _config.UseUniversalisApi;
-        if (ImGui.Checkbox("Fetch Universalis averages", ref useUniversalis))
+        if (RrUi.Toggle("Fetch Universalis averages", ref useUniversalis))
         {
             _config.UseUniversalisApi = useUniversalis;
             SaveConfig();
@@ -1644,7 +1840,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         var gateEnabled = _config.EnableUndercutPreventionGate;
-        if (ImGui.Checkbox("Enable Universalis-backed price gate", ref gateEnabled))
+        if (RrUi.Toggle("Enable Universalis-backed price gate", ref gateEnabled))
         {
             _config.EnableUndercutPreventionGate = gateEnabled;
             SaveConfig();
@@ -1658,7 +1854,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         var fallbackEnabled = _config.UseUniversalisForEmptyMarket;
-        if (ImGui.Checkbox("Use Universalis fallback for empty boards", ref fallbackEnabled))
+        if (RrUi.Toggle("Use Universalis fallback for empty boards", ref fallbackEnabled))
         {
             _config.UseUniversalisForEmptyMarket = fallbackEnabled;
             SaveConfig();
@@ -1677,7 +1873,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void DrawAutoPruneSettings()
     {
         var autoPrune = _config.AutoPruneMissingInventory;
-        if (ImGui.Checkbox("Auto prune sell list before sorting/selling", ref autoPrune))
+        if (RrUi.Toggle("Auto prune sell list before sorting/selling", ref autoPrune))
         {
             _config.AutoPruneMissingInventory = autoPrune;
             SaveConfig();
@@ -1692,8 +1888,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAutoRetainerSettings()
     {
-        ImGui.TextUnformatted("AutoRetainer");
-
         var nearVentureWaitMinutes = Math.Clamp(_config.AutoRetainerNearVentureWaitMinutes, 0, 30);
         ImGui.PushItemWidth(200f);
         if (ImGui.SliderInt(
@@ -1721,7 +1915,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void DrawAdvancedTabToggle()
     {
         var showAdvanced = _config.ShowAdvancedSettingsTab;
-        if (ImGui.Checkbox("Show advanced settings tab (expert)", ref showAdvanced))
+        if (RrUi.Toggle("Show advanced settings tab (expert)", ref showAdvanced))
         {
             _config.ShowAdvancedSettingsTab = showAdvanced;
             SaveConfig();
@@ -1735,17 +1929,11 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedOverlaySection()
     {
-        ImGui.Separator();
-        ImGui.TextUnformatted("Overlay positioning");
-        ImGui.Spacing();
         DrawOverlayOffsetSettings();
     }
 
     private void DrawAdvancedPricingSection()
     {
-        ImGui.Separator();
-        ImGui.TextUnformatted("Pricing aggression");
-        ImGui.Spacing();
 
         var undercut = _config.UndercutAmount;
         ImGui.PushItemWidth(200f);
@@ -1815,9 +2003,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedSmartSortSection()
     {
-        ImGui.Separator();
-        ImGui.TextUnformatted("Smart sort tuning");
-        ImGui.Spacing();
 
         if (!_config.EnableUniversalisSmartSort)
         {
@@ -1919,9 +2104,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedAutomationSection()
     {
-        ImGui.Separator();
-        ImGui.TextUnformatted("Automation pacing");
-        ImGui.Spacing();
 
         DrawSecondsSlider(
             "Framework tick interval##adv_framework_tick",
@@ -1958,9 +2140,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedMarketTimingSection()
     {
-        ImGui.Separator();
-        ImGui.TextUnformatted("Market board timing");
-        ImGui.Spacing();
 
         DrawSecondsSlider(
             "MB base interval##adv_mb_base",
@@ -2016,9 +2195,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedHqTimingSection()
     {
-        ImGui.Separator();
-        ImGui.TextUnformatted("HQ filter timing");
-        ImGui.Spacing();
 
         DrawSecondsSlider(
             "Initial HQ delay##adv_hq_initial",
@@ -2135,9 +2311,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void DrawAdvancedResetControls()
     {
-        ImGui.Separator();
-        ImGui.Spacing();
-
         if (ImGui.Button("Reset advanced settings to defaults"))
         {
             ResetAdvancedSettingsToDefaults();
@@ -2155,7 +2328,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             if (DateTime.UtcNow - _advancedResetConfirmationUtc < TimeSpan.FromSeconds(3))
             {
                 ImGui.SameLine();
-                ImGui.TextColored(new System.Numerics.Vector4(0.6f, 0.9f, 0.6f, 1f), "Defaults restored.");
+                ImGui.TextColored(RrTheme.Current.Jade, "Defaults restored.");
             }
             else
             {
@@ -2343,7 +2516,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void DrawSmartSortSettings()
     {
         var smartSortEnabled = _config.EnableUniversalisSmartSort;
-        if (ImGui.Checkbox("Enable smart sell sorting", ref smartSortEnabled))
+        if (RrUi.Toggle("Enable smart sell sorting", ref smartSortEnabled))
         {
             _config.EnableUniversalisSmartSort = smartSortEnabled;
             SaveConfig();

@@ -14,9 +14,11 @@ public sealed partial class ConfigWindow
         var scale = ImGuiHelpers.GlobalScale;
         var buttonPosition = ImGui.GetCursorScreenPos();
         var buttonHeight = ImGui.GetFrameHeight();
-        var buttonWidth = ImGui.GetContentRegionAvail().X;
-        if (ImGui.Button($"Quick Vendor queue ({entries.Count})  ▼",
-                new System.Numerics.Vector2(buttonWidth, buttonHeight)))
+        var buttonWidth = RrUi.AvailableWidth();
+        // Dropdown button like Add/Saved Items: label left, read-only count pill and arrow right, gold while open.
+        if (RrUi.DropdownButton("##quick_vendor_queue", "Quick Vendor queue",
+                new System.Numerics.Vector2(buttonWidth, buttonHeight), ImGui.IsPopupOpen(popupId),
+                $"{entries.Count} queued", entries.Count > 0 ? RrTheme.Current.Gold : RrTheme.Current.Dim))
             ImGui.OpenPopup(popupId);
         if (!ImGui.IsPopupOpen(popupId))
             return;
@@ -63,14 +65,19 @@ public sealed partial class ConfigWindow
         foreach (var (cid, entry) in entries)
         {
             ImGui.PushID($"temp_vendor_{cid}_{entry.ItemId}_{entry.IsHq}");
-            if (ImGui.SmallButton("Remove"))
+            if (TrashButton("remove_temp_vendor"))
                 _plugin.RemoveTemporaryVendor(cid, entry.ItemId, entry.IsHq);
             ImGui.SameLine();
             var settings = _config.Characters.TryGetValue(cid, out var characterSettings)
                 ? characterSettings
                 : null;
             var characterName = GetCharacterDisplayName(cid, settings);
-            ImGui.TextWrapped($"{characterName}: {entry.Name} ({(entry.IsHq ? "HQ" : "NQ")})");
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted(entry.Name);
+            ImGui.SameLine();
+            RrUi.Pill(entry.IsHq ? "HQ" : "NQ", RrTheme.Current.Dim);
+            ImGui.SameLine();
+            ImGui.TextDisabled(characterName);
             ImGui.PopID();
         }
         ImGui.EndPopup();
