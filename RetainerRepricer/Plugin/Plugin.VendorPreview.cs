@@ -71,7 +71,7 @@ public unsafe sealed partial class Plugin
 
     internal void StartVendorSale(bool automatic = false)
     {
-        if (automatic && !Configuration.AutoSellVendorPreviewCandidates) return;
+        if (automatic && !Configuration.IsVendorAutoSellEnabled(_vendorPreviewCharacter)) return;
         if (!CanStartVendorSale || !Player.Available)
         {
             _vendorSaleStatus = "Cannot start: refresh a complete preview, stop RR/AutoRetainer, and open a retainer.";
@@ -130,7 +130,7 @@ public unsafe sealed partial class Plugin
         Dictionary<ulong, int> thresholds;
         if (!string.IsNullOrWhiteSpace(selectedListId) && Configuration.VendorAllowlists?.TryGetValue(selectedListId, out var selectedList) == true)
         {
-            var characterLimit = Configuration.GetCharacterSettings(cid).AutoListMinimumStackValue;
+            var characterLimit = Configuration.GetAutoListVendorCap(Configuration.GetCharacterSettings(cid)) ?? int.MaxValue;
             allowed = selectedList.ItemKeys.ToHashSet();
             thresholds = allowed.ToDictionary(key => key, key => Math.Min(selectedList.MaximumStackMarketValue, characterLimit));
         }
@@ -145,7 +145,7 @@ public unsafe sealed partial class Plugin
             .Select(entry => Configuration.MakeSellKey(entry.ItemId, entry.IsHq)).ToHashSet();
         var stacks = snapshot.Stacks;
         _vendorPreviewListId = selectedListId;
-        _vendorPreviewAutoSaleOnCompletion = autoSellWhenComplete && selectedListId == null && Configuration.AutoSellVendorPreviewCandidates;
+        _vendorPreviewAutoSaleOnCompletion = autoSellWhenComplete && selectedListId == null && Configuration.IsVendorAutoSellEnabled(cid);
         _vendorPreviewConfigFingerprint = GetVendorPreviewConfigFingerprint(cid, selectedListId);
         _vendorPreviewStale = false;
         var region = Configuration.UseUniversalisApi ? GetWorldDcRegionKey() : null;
@@ -153,7 +153,7 @@ public unsafe sealed partial class Plugin
         _vendorPreviewCancellation = cancellation;
         _vendorPreviewCharacter = cid;
         _vendorPreviewCapturedUtc = DateTime.UtcNow;
-        _vendorPreviewAutoSellEnabledAtCapture = Configuration.AutoSellVendorPreviewCandidates;
+        _vendorPreviewAutoSellEnabledAtCapture = Configuration.IsVendorAutoSellEnabled(cid);
         _vendorPreviewInventoryComplete = snapshot.IsComplete;
         _vendorPreviewComplete = false;
         _vendorPreviewStatus = snapshot.IsComplete ? "Resolving market prices…" : "Inventory snapshot incomplete.";
@@ -210,7 +210,7 @@ public unsafe sealed partial class Plugin
 
     private void TickAutomaticVendorSale()
     {
-        if (!Configuration.AutoSellVendorPreviewCandidates || !_vendorPreviewAutoSaleOnCompletion || !_vendorPreviewAutoSellEnabledAtCapture || VendorSaleRunning || VendorPreviewRunning ||
+        if (!Configuration.IsVendorAutoSellEnabled(_vendorPreviewCharacter) || !_vendorPreviewAutoSaleOnCompletion || !_vendorPreviewAutoSellEnabledAtCapture || VendorSaleRunning || VendorPreviewRunning ||
             !_vendorPreviewComplete || !_vendorPreviewInventoryComplete || _vendorPreviewStale ||
             _vendorPreviewCharacter != CurrentCharacterId ||
             DateTime.UtcNow - _vendorPreviewCapturedUtc > TimeSpan.FromMinutes(5) ||
@@ -513,6 +513,6 @@ public unsafe sealed partial class Plugin
         var previewList = previewListId != null && Configuration.VendorAllowlists?.TryGetValue(previewListId, out var selectedList) == true
             ? $"{previewListId}:{selectedList.MaximumStackMarketValue}:{string.Join(",", selectedList.ItemKeys.OrderBy(k => k))}"
             : string.Empty;
-        return $"{settings.AutoListMinimumStackValue}|{string.Join(",", listThresholds)}|{string.Join(",", settings.VendorAllowlistIds.OrderBy(x => x))}|{string.Join(",", keys)}|{previewList}|{string.Join(",", blocked)}|{string.Join(",", sell)}";
+        return $"{settings.AutoListMinimumStackValue}:{settings.AutoListInventoryItems}|{string.Join(",", listThresholds)}|{string.Join(",", settings.VendorAllowlistIds.OrderBy(x => x))}|{string.Join(",", keys)}|{previewList}|{string.Join(",", blocked)}|{string.Join(",", sell)}";
     }
 }

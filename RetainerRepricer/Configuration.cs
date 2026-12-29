@@ -66,6 +66,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool EnablePerRetainerCaps { get; set; } = false;
 
     // When enabled, a completed eligible vendor preview may start an NPC sale automatically.
+    // Legacy global auto-sell switch; migrated to CharacterSettings.AutoSellVendorLists (config v7) and no longer read.
     public bool AutoSellVendorPreviewCandidates { get; set; } = false;
 
     // Controls whether ImGui tooltips are shown while hovering configuration controls.
@@ -907,7 +908,13 @@ public sealed class Configuration : IPluginConfiguration
         public HashSet<ulong> AutoListItemBlacklist { get; set; } = new();
         public HashSet<string> AutoListBlocklistIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> VendorAllowlistIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        // Applying a vendor list to this character (while active with a retainer open) may start an NPC sale.
+        public bool AutoSellVendorLists { get; set; }
     }
+
+    /// <summary>Whether applying a vendor list may automatically sell for <paramref name="cid"/>.</summary>
+    public bool IsVendorAutoSellEnabled(ulong cid)
+        => cid != 0 && Characters?.TryGetValue(cid, out var settings) == true && settings?.AutoSellVendorLists == true;
 
     // Character settings are keyed by AutoRetainer's stable content ID.
     public Dictionary<ulong, CharacterSettings> Characters { get; set; } = new();
@@ -997,6 +1004,17 @@ public sealed class Configuration : IPluginConfiguration
             Version = 6;
             changed = true;
         }
+        if (Version < 7)
+        {
+            // Auto-sell moved from one global switch to each character; keep existing behaviour for known characters.
+            if (AutoSellVendorPreviewCandidates)
+                foreach (var settings in Characters.Values)
+                    if (settings != null)
+                        settings.AutoSellVendorLists = true;
+            AutoSellVendorPreviewCandidates = false;
+            Version = 7;
+            changed = true;
+        }
         return changed;
     }
 
@@ -1064,8 +1082,15 @@ public sealed class Configuration : IPluginConfiguration
             .Select(id => VendorAllowlists[id].MaximumStackMarketValue)
             .ToList();
         if (thresholds.Count == 0) return 0;
-        return Math.Min(thresholds.Min(), settings.AutoListMinimumStackValue);
+        return GetAutoListVendorCap(settings) is { } cap ? Math.Min(thresholds.Min(), cap) : thresholds.Min();
     }
+
+    /// <summary>
+    /// Highest vendor limit this character allows: its Auto-List minimum while Auto-List is on (stacks worth at
+    /// least that go to the market board, so vendoring must stop below it). Null when Auto-List is off.
+    /// </summary>
+    public static int? GetAutoListVendorCap(CharacterSettings? settings)
+        => settings is { AutoListInventoryItems: true } ? settings.AutoListMinimumStackValue : null;
 
     public bool TryCreateVendorAllowlist(string id, string name, IEnumerable<ulong>? keys = null)
     {
