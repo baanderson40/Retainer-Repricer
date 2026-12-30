@@ -1,24 +1,63 @@
-name: Release Retainer Repricer
+# Standard plugin release workflow. Copy to <repo>/.github/workflows/release.yml
+# and set the env values marked CHANGE ME.
+#
+# Pushing tag v<Version> (e.g. v1.2.3.4) on the default branch:
+#   - checks the tag matches <Version> in the csproj,
+#   - builds Release x64 and runs tests (if TEST_COMMAND is set),
+#   - checks the DalamudPackager latest.zip,
+#   - publishes a GitHub release with latest.zip,
+#   - notifies baanderson40/dalamud_plugins to rebuild repo.json (needs secret REPO_DISPATCH_TOKEN).
+name: Release
 
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*.*"
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PROJECT: RetainerRepricer
+  ASSEMBLY: RetainerRepricer
+  TEST_COMMAND: ""
+  PLUGIN_REPO: baanderson40/dalamud_plugins
+  DISPATCH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}
+
 jobs:
   release:
-    runs-on: windows-2022
-
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
           submodules: recursive
+          fetch-depth: 0
 
-      - name: Install .NET
+      - name: Resolve and check version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+\.\d+)$') { throw "Tag '$tag' must look like v1.2.3.4" }
+          $version = $Matches[1]
+
+          $defaultBranch = "${{ github.event.repository.default_branch }}"
+          git merge-base --is-ancestor "$env:GITHUB_SHA" "origin/$defaultBranch"
+          if ($LASTEXITCODE -ne 0) { throw "Tag $tag is not on $defaultBranch" }
+
+          $csproj = "$env:PROJECT/$env:PROJECT.csproj"
+          if (-not (Test-Path $csproj)) { throw "Missing $csproj" }
+          [xml]$xml = Get-Content $csproj
+          $projVersion = @($xml.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
+          if ($projVersion -ne $version) { throw "$csproj <Version> is '$projVersion' but tag is '$version'" }
+
+          "VERSION=$version" | Out-File -Append -FilePath $env:GITHUB_ENV
+
+      - name: Set up .NET
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
@@ -26,17 +65,65 @@ jobs:
       - name: Download Dalamud
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile dalamud-latest.zip
-          Expand-Archive -Force dalamud-latest.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
+          Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile dalamud.zip
+          Expand-Archive -Force dalamud.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
 
-      - name: Build plugin
-        run: dotnet build RetainerRepricer/RetainerRepricer.csproj --configuration Release --arch x64
+      - name: Restore
+        run: dotnet restore ${{ env.PROJECT }}/${{ env.PROJECT }}.csproj --locked-mode -p:Platform=x64
 
-      - name: Package plugin
+      - name: Build
+        run: dotnet build ${{ env.PROJECT }}/${{ env.PROJECT }}.csproj -c Release -p:Platform=x64 --no-restore
+
+      - name: Test
+        if: env.TEST_COMMAND != ''
         shell: pwsh
-        run: Compress-Archive -Path RetainerRepricer/bin/Release/win-x64/* -DestinationPath latest.zip
+        run: Invoke-Expression $env:TEST_COMMAND
+
+      - name: Locate and check package
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zips = @(Get-ChildItem "$env:PROJECT/bin" -Recurse -Filter latest.zip |
+            Where-Object { $_.Directory.Name -eq $env:ASSEMBLY })
+          if ($zips.Count -ne 1) { throw "Expected one $env:ASSEMBLY/latest.zip under $env:PROJECT/bin, found $($zips.Count)" }
+
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zips[0].FullName)
+          try {
+            foreach ($name in @("$env:ASSEMBLY.dll", "$env:ASSEMBLY.json")) {
+              $entry = $zip.GetEntry($name)
+              if ($null -eq $entry -or $entry.Length -eq 0) { throw "latest.zip is missing $name at its root" }
+            }
+            $reader = New-Object System.IO.StreamReader($zip.GetEntry("$env:ASSEMBLY.json").Open())
+            $manifest = $reader.ReadToEnd() | ConvertFrom-Json
+            $reader.Dispose()
+          }
+          finally { $zip.Dispose() }
+
+          if ($manifest.AssemblyVersion -ne $env:VERSION) { throw "Manifest AssemblyVersion $($manifest.AssemblyVersion) != $env:VERSION" }
+          if ($manifest.InternalName -ne $env:ASSEMBLY) { throw "Manifest InternalName $($manifest.InternalName) != $env:ASSEMBLY" }
+          foreach ($field in @('Author', 'Name', 'Punchline', 'Description', 'RepoUrl')) {
+            if (-not $manifest.$field) { throw "Manifest is missing $field" }
+          }
+          Copy-Item $zips[0].FullName latest.zip
 
       - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
           files: latest.zip
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
+      - name: Notify plugin repository
+        if: env.DISPATCH_TOKEN != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}
+        run: |
+          gh api "repos/$env:PLUGIN_REPO/dispatches" -X POST `
+            -f event_type=plugin-released `
+            -f "client_payload[repo]=${{ github.repository }}" `
+            -f "client_payload[tag]=${{ github.ref_name }}"
+
+      - name: "Warn: dispatch token missing"
+        if: env.DISPATCH_TOKEN == ''
+        run: echo "::warning::REPO_DISPATCH_TOKEN not set; repo.json updates on its 12h schedule."

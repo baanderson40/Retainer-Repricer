@@ -40,7 +40,7 @@ body:
     id: dalamud_environment
     attributes:
       label: Dalamud / launcher environment
-      description: Include Dalamud API version, launcher version, testing/stable channel, or other relevant environment details.
+      description: Include Dalamud API version, launcher version, or other relevant environment details.
       placeholder: "Example: Dalamud API 15, XIVLauncher stable"
     validations:
       required: false

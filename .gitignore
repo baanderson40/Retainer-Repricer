@@ -1,11 +1,24 @@
-.vs/
-obj/
+# Build output
 bin/
-*/bin/
-!/bin/
-/bin/*
-!/bin/release.sh
-!/bin/post-release.sh
+obj/
+*.zip
+
+# IDE / user files
+.vs/
+.vscode/
+.idea/
 *.user
-RetainerRepricer/Properties/
+*.suo
+*.DotSettings.user
+Properties/launchSettings.json
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Local notes / agent scratch (keep out of the public repo)
 ai_planning/
+*.local.md
+
+# Retainer Repricer
+RetainerRepricer/Properties/

@@ -8,7 +8,7 @@
 - When building in Linux with `DALAMUD_HOME` configured, use the project’s Debug x64 configuration and verify the build output; Windows-only artifact-path verification applies only when building in Windows.
 - No test project exists; `dotnet test` and test filters are invalid. No repository lint or formatter command is configured.
 
-The plugin uses `Dalamud.NET.Sdk/15.0.0`, targets `net10.0-windows7.0`, enables unsafe code, and depends on NuGet ECommons `3.2.1.21`. Linux can only compile when `DALAMUD_HOME` provides the required Dalamud assemblies; it cannot run the plugin.
+The plugin uses `Dalamud.NET.Sdk/15.0.0`, targets `net10.0-windows`, enables unsafe code, and depends on NuGet ECommons `3.2.1.21`. Linux can only compile when `DALAMUD_HOME` provides the required Dalamud assemblies; it cannot run the plugin.
 
 ## Architecture
 
@@ -18,9 +18,20 @@ The plugin uses `Dalamud.NET.Sdk/15.0.0`, targets `net10.0-windows7.0`, enables 
 
 Keep framework-tick automation deterministic, guarded, and idempotent. Preserve HQ/NQ separation, readiness checks, bounded/rate-limited logging, reverse-order UI cleanup, and intentional market-board jitter. Use UTC timestamps and existing timing constants; never add sleeps or busy waits. Validate native UI changes in-game.
 
-## Release and files
+## Release
 
-- Preserve `RetainerRepricer/packages.lock.json` and manually keep the project version synchronized with `repo.json`.
-- CI builds the project on Windows and packages `RetainerRepricer/bin/Release/win-x64/*`; it does not use the old `dotnet publish ... /p:DalamudPlugin=true` command.
-- `bin/release.sh` and `bin/post-release.sh` can update branches, manifests, commit, or push. Maintainer-only; never run casually.
+- Releases are published through the central repo `baanderson40/dalamud_plugins`; see its `STANDARDS.md`.
+- `<Version>` in `RetainerRepricer/RetainerRepricer.csproj` is the only version source. Four parts: `major.minor.patch.build`.
+- To release: bump `<Version>` in a commit on the default branch, push, then from the central repo run
+  `scripts/release.sh <this-repo-dir> <version>`. It pushes tag `v<version>`.
+- `.github/workflows/release.yml` builds, checks `latest.zip`, publishes the GitHub release, and notifies
+  the central repo, which regenerates `repo.json`.
+- Do not create tags, releases, or edit `repo.json` by hand.
+- Manifest metadata lives in `RetainerRepricer/RetainerRepricer.json`; DalamudPackager adds AssemblyVersion and DalamudApiLevel.
+- The next release must be higher than `1.4.0.0`, which was published before the central repo existed.
+
+## Files
+
+- Preserve `RetainerRepricer/packages.lock.json`; CI restores with `--locked-mode`.
+- `.github/workflows/build.yml` builds every push; `release.yml` runs on `v*.*.*.*` tags.
 - Do not edit `bin/`, `obj/`, `.vs/`, `.csproj.user`, ignored publish profiles, or the AutoRetainerAPI submodule.

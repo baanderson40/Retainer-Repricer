@@ -1,11 +1,12 @@
 {
-  "Name": "Retainer Repricer",
   "Author": "baanderson40",
+  "Name": "Retainer Repricer",
+  "InternalName": "RetainerRepricer",
   "Punchline": "Retainer market repricing.",
-  "Description": "Automates retainer item listing and repricing by cycling through retainers, reading market prices, and updating listings safely. Includes inventory context menu integration for adding items to an auto-sell list.",
+  "Description": "Automates retainer item listing and repricing by cycling through retainers, reading market prices, and updating listings safely. Includes inventory context menu integration, shared item blocklists and vendor item lists. Optionally runs after AutoRetainer. Use /repricer or /rr to open.",
   "ApplicableVersion": "any",
   "RepoUrl": "https://github.com/baanderson40/Retainer-Repricer",
-  "IconUrl": "https://raw.githubusercontent.com/baanderson40/Retainer-Repricer/master/images/icon.png",
+  "IconUrl": "https://raw.githubusercontent.com/baanderson40/Retainer-Repricer/main/images/icon.png",
   "Tags": [
     "market",
     "retainer",
