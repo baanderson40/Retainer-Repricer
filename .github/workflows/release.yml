@@ -6,7 +6,8 @@
 #   - builds Release x64 and runs tests (if TEST_COMMAND is set),
 #   - checks the DalamudPackager latest.zip,
 #   - publishes a GitHub release with latest.zip,
-#   - notifies baanderson40/dalamud_plugins to rebuild repo.json (needs secret REPO_DISPATCH_TOKEN).
+#   - notifies baanderson40/dalamud_plugins to rebuild repo.json (needs secret REPO_DISPATCH_TOKEN;
+#     without it the step succeeds with a warning and repo.json updates on its 12h schedule).
 name: Release
 
 on:
@@ -26,7 +27,6 @@ env:
   ASSEMBLY: RetainerRepricer
   TEST_COMMAND: ""
   PLUGIN_REPO: baanderson40/dalamud_plugins
-  DISPATCH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}
 
 jobs:
   release:
@@ -114,16 +114,18 @@ jobs:
           generate_release_notes: true
 
       - name: Notify plugin repository
-        if: env.DISPATCH_TOKEN != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}
         run: |
+          if (-not $env:GH_TOKEN) {
+            # scripts/release.sh looks for this exact text in the run annotations.
+            Write-Output "::warning::REPO_DISPATCH_TOKEN not set; repo.json updates on its 12h schedule."
+            exit 0
+          }
           gh api "repos/$env:PLUGIN_REPO/dispatches" -X POST `
             -f event_type=plugin-released `
             -f "client_payload[repo]=${{ github.repository }}" `
             -f "client_payload[tag]=${{ github.ref_name }}"
-
-      - name: "Warn: dispatch token missing"
-        if: env.DISPATCH_TOKEN == ''
-        run: echo "::warning::REPO_DISPATCH_TOKEN not set; repo.json updates on its 12h schedule."
+          if ($LASTEXITCODE -ne 0) { throw "Dispatch to $env:PLUGIN_REPO failed; check REPO_DISPATCH_TOKEN" }
+          Write-Output "Dispatch sent to $env:PLUGIN_REPO"
