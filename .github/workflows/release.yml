@@ -5,6 +5,7 @@
 #   - checks the tag matches <Version> in the csproj,
 #   - builds Release x64 and runs tests (if TEST_COMMAND is set),
 #   - checks the DalamudPackager latest.zip,
+#   - writes release notes from feat/fix commit subjects since the previous tag,
 #   - publishes a GitHub release with latest.zip,
 #   - notifies baanderson40/dalamud_plugins to rebuild repo.json (needs secret REPO_DISPATCH_TOKEN;
 #     without it the step succeeds with a warning and repo.json updates on its 12h schedule).
@@ -106,12 +107,58 @@ jobs:
           }
           Copy-Item $zips[0].FullName latest.zip
 
+      - name: Build release notes
+        shell: pwsh
+        run: |
+          # Players see these notes in the Dalamud installer (repo.json Changelog).
+          # feat/fix commit subjects since the previous release tag become the change list.
+          $tag = "${{ github.ref_name }}"
+          $repo = "${{ github.repository }}"
+          $tags = @(git tag --list 'v*.*.*.*' | Where-Object { $_ -match '^v\d+\.\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Substring(1) })
+          $index = [array]::IndexOf($tags, $tag)
+          $previous = if ($index -gt 0) { $tags[$index - 1] } else { $null }
+
+          $lines = @()
+          if (-not $previous) {
+            $lines += 'Initial release.'
+            $link = "https://github.com/$repo/commits/$tag"
+          } else {
+            $link = "https://github.com/$repo/compare/$previous...$tag"
+            $new = @(); $fixed = @()
+            foreach ($subject in @(git log --no-merges --format=%s "$previous..$tag")) {
+              if ($subject -notmatch '^(feat|fix)(\([^)]*\))?!?:\s*(.+)$') { continue }
+              $type = $Matches[1]
+              $text = $Matches[3].Trim()
+              $text = $text.Substring(0, 1).ToUpper() + $text.Substring(1)
+              if ($type -eq 'feat') { $new += $text } else { $fixed += $text }
+            }
+            $new = @($new | Select-Object -Unique)
+            $fixed = @($fixed | Select-Object -Unique)
+            foreach ($section in @(@('New', $new), @('Fixed', $fixed))) {
+              $items = $section[1]
+              if ($items.Count -eq 0) { continue }
+              if ($lines.Count -gt 0) { $lines += '' }
+              $lines += "$($section[0]):"
+              $lines += @($items | Select-Object -First 25 | ForEach-Object { "- $_" })
+              if ($items.Count -gt 25) { $lines += "- and $($items.Count - 25) more" }
+            }
+            if ($lines.Count -eq 0) { $lines += 'Maintenance release: no user-facing changes.' }
+          }
+          # repo.json drops this line; it is only for the GitHub release page.
+          $lines += ''
+          $lines += "**Full Changelog**: $link"
+
+          $notes = ($lines -join "`n") + "`n"
+          [IO.File]::WriteAllText((Join-Path $PWD 'release-notes.md'), $notes, (New-Object Text.UTF8Encoding $false))
+          Write-Output $notes
+
       - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
           files: latest.zip
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          body_path: release-notes.md
 
       - name: Notify plugin repository
         shell: pwsh
