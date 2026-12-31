@@ -142,7 +142,18 @@ public unsafe sealed partial class Plugin
 
         if (_autoRetainerHandoffActive)
         {
-            if (CurrentCharacterId == 0 || CurrentCharacterId != _autoRetainerHandoffCharacterId)
+            if (!ECommons.DalamudServices.Svc.ClientState.IsLoggedIn || CurrentCharacterId == 0)
+            {
+                // Disconnect or logout: the game UI is gone and AutoRetainer resets itself, so this is not a stuck handoff.
+                // Don't latch the failure block or fire AutoRetainer's fail-safe; just end the handoff.
+                if (IsRunning)
+                    StopRun(RunStopReason.Error);
+                Log.Warning($"[RR][AR] Handoff ended: logged out during post-process for {_autoRetainerHandoffRetainerName}; waiting for the next request.");
+                ReleaseAutoRetainerHandoff(restoreSuppression: true, finishPostprocess: true);
+                return;
+            }
+
+            if (CurrentCharacterId != _autoRetainerHandoffCharacterId)
             {
                 if (IsRunning)
                     StopRun(RunStopReason.Error);
