@@ -664,7 +664,7 @@ internal sealed unsafe class UiReader
     /// <summary>
     /// Does a single pass over the four bag containers and returns the first slot plus total count for that item/quality.
     /// </summary>
-    public InventoryLookupResult FindItemInInventory(uint baseItemId, bool isHq, HashSet<long>? excludedSlotKeys = null)
+    public InventoryLookupResult FindItemInInventory(uint baseItemId, bool isHq, HashSet<long>? excludedSlotKeys = null, int minSlotQuantity = 0)
     {
         var container = 0;
         var slot = 0;
@@ -721,7 +721,8 @@ internal sealed unsafe class UiReader
                     totalCount = 999999;
 
                 var slotKey = ((long)(uint)type << 32) | (uint)i;
-                if (!foundSellable && (excludedSlotKeys == null || !excludedSlotKeys.Contains(slotKey)))
+                if (!foundSellable && (excludedSlotKeys == null || !excludedSlotKeys.Contains(slotKey)) &&
+                    (minSlotQuantity <= 0 || s->Quantity >= minSlotQuantity))
                 {
                     container = (int)type;
                     slot = i;
@@ -1552,6 +1553,52 @@ internal sealed unsafe class UiReader
 
     public int? ReadRetainerSellAskingPrice()
         => ParseGil(ReadRetainerSellAskingPriceText());
+
+    /// <summary>
+    /// Reads the RetainerSell quantity: the numeric input's value and maximum (AddonRetainerSell->Quantity)
+    /// and the addon's own quantity atk value. Returns false when the window or both readings are unavailable.
+    /// </summary>
+    public bool TryReadRetainerSellQuantity(out int atkValue, out int fieldValue, out int fieldMax)
+    {
+        atkValue = -1;
+        fieldValue = -1;
+        fieldMax = 0;
+
+        var addon = Svc.GameGui.GetAddonByName("RetainerSell", 1);
+        if (addon.IsNull || !addon.IsVisible)
+            return false;
+
+        var unit = (AtkUnitBase*)addon.Address;
+        if (unit == null)
+            return false;
+
+        try
+        {
+            atkValue = new AddonMaster.RetainerSell(unit).Quantity;
+        }
+        catch
+        {
+            atkValue = -1;
+        }
+
+        try
+        {
+            var sell = (FFXIVClientStructs.FFXIV.Client.UI.AddonRetainerSell*)unit;
+            var input = sell->Quantity;
+            if (input != null)
+            {
+                fieldValue = input->Value;
+                fieldMax = input->Data.Max;
+            }
+        }
+        catch
+        {
+            fieldValue = -1;
+            fieldMax = 0;
+        }
+
+        return atkValue >= 0 || fieldValue >= 0;
+    }
 
     #endregion
 

@@ -73,7 +73,7 @@ public sealed partial class ConfigWindow
         ImGui.TextUnformatted("Add quality:");
         ImGui.SameLine();
         RrUi.Segmented("sell_catalog_quality", QualityLabels, ref _sellCatalogQuality);
-        ImGui.TextWrapped($"Adding to: {GetCharacterDisplayName(cid, _config.Characters.GetValueOrDefault(cid))}. New items start with Min Inv 1 and Keep enabled, so items absent from inventory survive auto-prune. Existing settings are unchanged.");
+        ImGui.TextWrapped($"Adding to: {GetCharacterDisplayName(cid, _config.Characters.GetValueOrDefault(cid))}. New items start with Min Inv 1 and Pin enabled, so items absent from inventory survive auto-prune. Existing settings are unchanged.");
 
         var search = _sellCatalogSearch.Trim();
         var numeric = uint.TryParse(search, NumberStyles.None, CultureInfo.InvariantCulture, out var itemId);
@@ -146,7 +146,7 @@ public sealed partial class ConfigWindow
         {
             var sameCharacter = cid == _sellCatalogPendingCharacter && cid == _sellListEditingCharacter;
             ImGui.TextWrapped($"Add {_sellCatalogPending.Select(target => target.Item.Id).Distinct().Count():N0} items ({_sellCatalogPending.Length:N0} NQ/HQ) to {GetCharacterDisplayName(_sellCatalogPendingCharacter, _config.Characters.GetValueOrDefault(_sellCatalogPendingCharacter))}'s sell list?");
-            ImGui.TextUnformatted("New items use Min Inv 1 and Keep enabled. Existing settings stay unchanged.");
+            ImGui.TextUnformatted("New items use Min Inv 1 and Pin enabled. Existing settings stay unchanged.");
             if (!sameCharacter) ImGui.TextUnformatted("Character changed; cancel and select items again.");
             ImGui.BeginDisabled(!sameCharacter);
             if (ImGui.Button("Add items"))

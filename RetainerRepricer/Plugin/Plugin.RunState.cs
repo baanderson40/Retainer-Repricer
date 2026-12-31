@@ -67,6 +67,9 @@ public unsafe sealed partial class Plugin
         /// <summary>Confirm the listing after the UI reflects the new asking price.</summary>
         ConfirmAfterApply,
 
+        /// <summary>Read the listing quantity back and only confirm when it matches what was requested.</summary>
+        VerifyQuantityBeforeConfirm,
+
         /// <summary>Scan the Sell List configuration for inventory candidates.</summary>
         Sell_FindNextItemInInventory,
 
@@ -353,6 +356,11 @@ public unsafe sealed partial class Plugin
     private HashSet<long> _failedSellSlotKeys
         => _sellState.FailedSellSlotKeys;
 
+    /// <summary>Items whose listing quantity could not be verified this run; they are not listed again.</summary>
+    private readonly HashSet<ulong> _quantityRejectedSellKeys = new();
+
+    private int _quantitySetAttempts;
+
     private bool _awaitingRetainerContextMenu
     {
         get => _sellState.AwaitingRetainerContextMenu;
@@ -562,6 +570,7 @@ public unsafe sealed partial class Plugin
         public uint ItemId;
         public bool IsHq;
         public int MinCountToSell;
+        public int KeepInInventory;
         public string Name;
         public Dictionary<string, int>? RetainerCaps;
         public Dictionary<string, int>? RetainerStackSizes;

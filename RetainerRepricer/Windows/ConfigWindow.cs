@@ -519,7 +519,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         var tableHeight = Math.Max(180f, ImGui.GetContentRegionAvail().Y - ImGui.GetFrameHeightWithSpacing());
         if (!ImGui.BeginTable(
                 "##sell_list_table",
-                5,
+                6,
                 ImGuiTableFlags.RowBg |
                 ImGuiTableFlags.BordersInnerH |
                 ImGuiTableFlags.BordersV |
@@ -540,8 +540,11 @@ public sealed partial class ConfigWindow : Window, IDisposable
         ImGui.TableSetupColumn("Item", ImGuiTableColumnFlags.WidthStretch);
         ImGui.TableSetupColumn("Min Inv", ImGuiTableColumnFlags.WidthFixed,
             Math.Max(numberBoxWidth, ImGui.CalcTextSize("Min Inv").X) + 2f);
+        var keepBoxWidth = MathF.Ceiling(ImGui.CalcTextSize("99,999").X + tableStyle.FramePadding.X * 2f);
         ImGui.TableSetupColumn("Keep", ImGuiTableColumnFlags.WidthFixed,
-            Math.Max(ImGui.GetFrameHeight(), ImGui.CalcTextSize("Keep").X) + 2f);
+            Math.Max(keepBoxWidth, ImGui.CalcTextSize("Keep").X) + 2f);
+        ImGui.TableSetupColumn("Pin", ImGuiTableColumnFlags.WidthFixed,
+            Math.Max(ImGui.GetFrameHeight(), ImGui.CalcTextSize("Pin").X) + 2f);
         ImGui.TableSetupColumn("##remove", ImGuiTableColumnFlags.WidthFixed, removeWidth);
         ImGui.TableSetupScrollFreeze(0, 1);
         RrUi.BeginHeaderRow();
@@ -549,7 +552,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
         RrUi.HeaderCell(1, "Item", center: false);
         RrUi.HeaderCell(2, "Min Inv", center: true);
         RrUi.HeaderCell(3, "Keep", center: true);
-        RrUi.HeaderCell(4, string.Empty, center: true);
+        RrUi.HeaderCell(4, "Pin", center: true);
+        RrUi.HeaderCell(5, string.Empty, center: true);
 
         (uint itemId, bool isHq)? removeKey = null;
         var priorityChanges = new System.Collections.Generic.List<(uint itemId, bool isHq, int newOrder)>();
@@ -696,8 +700,24 @@ public sealed partial class ConfigWindow : Window, IDisposable
                     TooltipHelper.Show(_config, "Item will be listed when you have at least this many in inventory.");
             }
 
-            // Column 3: Preserve toggle
+            // Column 3: amount to keep in inventory; only the surplus is listed.
             ImGui.TableSetColumnIndex(3);
+            var keepValue = e.KeepInInventory;
+            BeginCenteredElement(keepBoxWidth);
+            ImGui.SetNextItemWidth(keepBoxWidth);
+            if (RrUi.InputNumber($"##keepinv_{e.ItemId}_{(e.IsHq ? 1 : 0)}", ref keepValue, 0, 99_999))
+            {
+                e.KeepInInventory = keepValue;
+                Plugin.Log.Information("[RR][Config] Sell item keep amount updated itemId={ItemId} HQ={IsHq} keep={Keep}", e.ItemId, e.IsHq, keepValue);
+                SaveConfig();
+            }
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                TooltipHelper.Show(_config,
+                    "Amount to keep in your inventory; only the surplus is listed. " +
+                    "Listing starts at Keep + Min Inv (or Keep + a retainer's stack size). 0 lists everything.");
+
+            // Column 4: Pin toggle (keep the entry on the list when auto prune runs)
+            ImGui.TableSetColumnIndex(4);
             var preserveValue = e.PreserveFromAutoPrune;
             if (DrawCenteredCheckbox("##preserve", ref preserveValue))
             {
@@ -707,10 +727,10 @@ public sealed partial class ConfigWindow : Window, IDisposable
             }
 
             if (ImGui.IsItemHovered())
-                TooltipHelper.Show(_config, "Keep this entry even when auto prune runs.");
+                TooltipHelper.Show(_config, "Pin: keep this entry on the list even when auto prune runs.");
 
-            // Column 4: Remove button
-            ImGui.TableSetColumnIndex(4);
+            // Column 5: Remove button
+            ImGui.TableSetColumnIndex(5);
             ImGui.PushFont(UiBuilder.IconFont);
             BeginCenteredElement(removeWidth);
             if (ImGui.Button($"{trashIcon}##sell_{e.ItemId}_{(e.IsHq ? 1 : 0)}", new System.Numerics.Vector2(removeWidth, 0f)))
@@ -764,7 +784,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             return;
         }
 
-        var stackCap = _plugin.GetStackSizeCap(entry.ItemId);
+        var stackCap = _plugin.GetMarketListingMax(entry.ItemId);
 
         if (ImGui.BeginTable(
                 "##retainer_caps_table",

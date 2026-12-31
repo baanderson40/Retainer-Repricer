@@ -1584,17 +1584,19 @@ public unsafe sealed partial class Plugin
                     var unit = (AtkUnitBase*)sellAddon.Address;
                     if (unit == null || !unit->IsVisible) return;
 
-                    if (_currentSellStackSize > 0)
+                    // New listings never confirm until the quantity has been read back (see VerifyQuantityBeforeConfirm).
+                    if (!_processingListedItem)
                     {
-                        var desiredQuantity = Math.Clamp(_currentSellStackSize, 1, 9999);
-                        try
+                        _quantitySetAttempts = 0;
+                        if (_currentSellStackSize > 0)
                         {
-                            new AddonMaster.RetainerSell(unit).Quantity = desiredQuantity;
+                            _quantitySetAttempts = 1;
+                            TrySetRetainerSellQuantity(unit, _currentSellStackSize);
                         }
-                        catch (Exception ex)
-                        {
-                            Log.Warning(ex, "[RR] Failed to set sell quantity; proceeding with default amount.");
-                        }
+
+                        _runPhase = RunPhase.VerifyQuantityBeforeConfirm;
+                        _lastActionUtc = now;
+                        return;
                     }
 
                     Log.Information($"[RR] Confirm price={desired}");
@@ -1607,6 +1609,70 @@ public unsafe sealed partial class Plugin
                     _stagedDesiredPrice = null;
                     _hasAppliedStagedPrice = false;
 
+                    _runPhase = RunPhase.CleanupAfterItem;
+                    _lastActionUtc = now;
+                    return;
+                }
+
+            case RunPhase.VerifyQuantityBeforeConfirm:
+                {
+                    var verifyAddon = GameGui.GetAddonByName("RetainerSell", 1);
+                    if (verifyAddon.IsNull) return;
+
+                    var verifyUnit = (AtkUnitBase*)verifyAddon.Address;
+                    if (verifyUnit == null || !verifyUnit->IsVisible) return;
+
+                    var target = _currentSellStackSize;
+                    var mbMax = Math.Max(1, GetMarketListingMax(_currentSellItemId));
+                    var haveReading = _uiReader.TryReadRetainerSellQuantity(out var atkQty, out var fieldQty, out var fieldMax);
+                    var shown = fieldQty >= 0 ? fieldQty : atkQty;
+
+                    // Game default amount (no quantity requested): only intervene when it exceeds the market limit.
+                    var expected = target > 0 ? target : (haveReading && shown > mbMax ? mbMax : 0);
+                    var withinLimits = expected <= mbMax && (fieldMax <= 0 || expected <= fieldMax);
+
+                    var ok = haveReading && shown >= 1 &&
+                             (expected == 0 || (shown == expected && withinLimits));
+
+                    if (ok)
+                    {
+                        if (target > 0 || expected > 0)
+                            Log.Debug($"[RR][Sell] Quantity verified itemId={_currentSellItemId}: window={shown} (atk={atkQty}, field={fieldQty}, fieldMax={fieldMax}), mbMax={mbMax}.");
+
+                        Log.Information($"[RR] Confirm price={_stagedDesiredPrice} qty={shown}");
+                        Callback.Fire(verifyUnit, updateState: true, 0);
+
+                        _newListingAttemptState = NewListingAttemptState.AwaitingResult;
+                        _stagedDesiredPrice = null;
+                        _hasAppliedStagedPrice = false;
+                        _runPhase = RunPhase.CleanupAfterItem;
+                        _lastActionUtc = now;
+                        return;
+                    }
+
+                    if (_quantitySetAttempts < 3 && expected > 0 && withinLimits)
+                    {
+                        _quantitySetAttempts++;
+                        Log.Verbose($"[RR][Sell] Quantity not applied yet (wanted {expected}, window shows {shown}); retry {_quantitySetAttempts}/3.");
+                        TrySetRetainerSellQuantity(verifyUnit, expected);
+                        _lastActionUtc = now;
+                        return;
+                    }
+
+                    if (_quantitySetAttempts < 3 && !haveReading)
+                    {
+                        _quantitySetAttempts++;
+                        _lastActionUtc = now;
+                        return;
+                    }
+
+                    Log.Warning($"[RR][Sell] Quantity check failed for itemId={_currentSellItemId}: wanted {expected}, window shows {shown} (atk={atkQty}, field={fieldQty}, max={fieldMax}, mbMax={mbMax}) after {_quantitySetAttempts} attempt(s); listing cancelled.");
+                    _quantityRejectedSellKeys.Add(Configuration.MakeSellKey(_currentSellItemId, _currentSellItemIsHq));
+                    if (_hasAttemptedSellSlot)
+                        _failedSellSlotKeys.Add(GetInventorySlotKey(_attemptedSellSlot));
+                    _newListingAttemptState = NewListingAttemptState.Skipped;
+                    _stagedDesiredPrice = null;
+                    _hasAppliedStagedPrice = false;
                     _runPhase = RunPhase.CleanupAfterItem;
                     _lastActionUtc = now;
                     return;
@@ -1842,6 +1908,9 @@ public unsafe sealed partial class Plugin
                         if (c.IsAutoDiscovered && _sellState.AutoListBadRequestItems.Contains(c.ItemId))
                             continue;
 
+                        if (_quantityRejectedSellKeys.Contains(Configuration.MakeSellKey(c.ItemId, c.IsHq)))
+                            continue;
+
                         if (_sellState.ReturnedListingItemKeys.Contains(Configuration.MakeSellKey(c.ItemId, c.IsHq)))
                         {
                             Log.Verbose($"[RR][LowValueReturn] Excluding returned item from selling for rest of run: itemId={c.ItemId} HQ={c.IsHq}.");
@@ -1904,7 +1973,9 @@ public unsafe sealed partial class Plugin
                             var totalCount = inventoryLookup.TotalCount;
                             if (totalCount < threshold)
                             {
-                                Log.Verbose($"[RR] Sell candidate skipped: itemId={c.ItemId} hq={c.IsHq} count={totalCount} < threshold={threshold}");
+                                Log.Verbose(c.KeepInInventory > 0
+                                    ? $"[RR] Sell candidate skipped: itemId={c.ItemId} hq={c.IsHq} keeping {c.KeepInInventory}, have {totalCount}, need {threshold}."
+                                    : $"[RR] Sell candidate skipped: itemId={c.ItemId} hq={c.IsHq} count={totalCount} < threshold={threshold}");
                                 break;
                             }
 
@@ -1914,9 +1985,39 @@ public unsafe sealed partial class Plugin
                                 continue;
                             }
 
+                            var mbMax = Math.Max(1, c.StackSizeMax);
+
+                            // A per-retainer stack size must come from a slot that holds at least that many.
+                            if (!c.IsAutoDiscovered && desiredQuantity > 0 && selectedQuantity < desiredQuantity)
+                            {
+                                var fit = FindItemInInventory(c.ItemId, c.IsHq, out var fitSlotRef, desiredQuantity);
+                                if (!fit.FoundSellable)
+                                {
+                                    Log.Verbose($"[RR][Sell] Stack size {desiredQuantity} skipped for itemId={c.ItemId} hq={c.IsHq}: no single slot holds that many (largest tried {selectedQuantity}).");
+                                    break;
+                                }
+
+                                slotRef = fitSlotRef;
+                                if (!TryReadInventorySlotState(slotRef, out _, out _, out selectedQuantity))
+                                {
+                                    _failedSellSlotKeys.Add(GetInventorySlotKey(slotRef));
+                                    continue;
+                                }
+                            }
+
+                            var slotCap = Math.Min(selectedQuantity, mbMax);
                             var selectedStackQuantity = c.IsAutoDiscovered
-                                ? Math.Min(selectedQuantity, Math.Max(1, c.StackSizeMax))
-                                : desiredQuantity;
+                                ? slotCap
+                                : Math.Min(desiredQuantity, slotCap);
+
+                            // Never list into the kept amount: list at most the surplus, and never more than one listing allows.
+                            if (!c.IsAutoDiscovered && c.KeepInInventory > 0)
+                            {
+                                var surplus = totalCount - c.KeepInInventory;
+                                var wanted = selectedStackQuantity > 0 ? selectedStackQuantity : slotCap;
+                                selectedStackQuantity = Math.Max(1, Math.Min(wanted, surplus));
+                                Log.Debug($"[RR][Sell] Quantity plan itemId={c.ItemId} hq={c.IsHq} slot={selectedQuantity} total={totalCount} keep={c.KeepInInventory} surplus={surplus} stack={desiredQuantity} mbMax={mbMax} set={selectedStackQuantity}");
+                            }
 
                             if (c.IsAutoDiscovered && TryGetCachedAutoListRejection(
                                     c.ItemId,
@@ -2511,10 +2612,11 @@ public unsafe sealed partial class Plugin
                 ItemId = entry.ItemId,
                 IsHq = entry.IsHq,
                 MinCountToSell = Math.Max(1, entry.MinCountToSell),
+                KeepInInventory = Math.Clamp(entry.KeepInInventory, 0, 999_999),
                 Name = entry.Name ?? string.Empty,
                 RetainerCaps = entry.RetainerCaps,
                 RetainerStackSizes = entry.RetainerStackSizes,
-                StackSizeMax = GetStackSizeCap(entry.ItemId),
+                StackSizeMax = GetMarketListingMax(entry.ItemId),
             });
             explicitSellKeys.Add(Configuration.MakeSellKey(entry.ItemId, entry.IsHq));
         }
@@ -2535,7 +2637,7 @@ public unsafe sealed partial class Plugin
                     IsHq = candidate.IsHq,
                     MinCountToSell = 1,
                     Name = candidate.Name,
-                    StackSizeMax = GetStackSizeCap(candidate.ItemId),
+                    StackSizeMax = GetMarketListingMax(candidate.ItemId),
                     IsAutoDiscovered = true,
                     MinimumStackValue = characterSettings.AutoListMinimumStackValue,
                 });
@@ -2721,6 +2823,18 @@ public unsafe sealed partial class Plugin
         _cachedAutoListSlotsSkippedThisRetainer = 0;
     }
 
+    private void TrySetRetainerSellQuantity(AtkUnitBase* unit, int quantity)
+    {
+        try
+        {
+            new AddonMaster.RetainerSell(unit).Quantity = Math.Clamp(quantity, 1, 9999);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "[RR] Failed to set sell quantity.");
+        }
+    }
+
     private void SkipCurrentAutoListCandidate(DateTime now)
     {
         if (_hasPendingSellSlot)
@@ -2742,21 +2856,24 @@ public unsafe sealed partial class Plugin
     private (int Threshold, int DesiredQuantity) ResolveStackSizeForRetainer(SellCandidate candidate, string normalizedRetainerName)
     {
         var cap = candidate.StackSizeMax > 0 ? candidate.StackSizeMax : 99;
-        var baseline = Math.Clamp(candidate.MinCountToSell, 1, cap);
+        // Min Inv is a total-count trigger, so it keeps the old 99 / 9,999 ceiling; only the listing size uses the market maximum.
+        var baseline = Math.Clamp(candidate.MinCountToSell, 1, cap >= 9999 ? 9999 : 99);
+        // The kept amount is added on top: listing starts at Keep + minimum (or Keep + this retainer's stack size).
+        var keep = Math.Max(0, candidate.KeepInInventory);
 
         if (!Configuration.EnablePerRetainerCaps || string.IsNullOrEmpty(normalizedRetainerName) || candidate.RetainerStackSizes is not { Count: > 0 })
-            return (baseline, 0);
+            return (baseline + keep, 0);
 
         if (!candidate.RetainerStackSizes.TryGetValue(
                 Configuration.MakeRetainerKey(CurrentCharacterId, normalizedRetainerName), out var overrideValue) &&
             !candidate.RetainerStackSizes.TryGetValue(normalizedRetainerName, out overrideValue))
-            return (baseline, 0);
+            return (baseline + keep, 0);
 
         if (overrideValue <= 0)
-            return (baseline, 0);
+            return (baseline + keep, 0);
 
         var desired = Math.Clamp(overrideValue, 1, cap);
-        return (desired, desired);
+        return (desired + keep, desired);
     }
 
     #endregion

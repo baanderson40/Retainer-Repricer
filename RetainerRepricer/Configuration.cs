@@ -395,6 +395,10 @@ public sealed class Configuration : IPluginConfiguration
         // Per-quality threshold (count only that quality).
         public int MinCountToSell { get; set; } = 1;
 
+        // Amount of this quality to hold back in the player's inventory; only the surplus is listed.
+        // Listing starts once the inventory holds Keep + the minimum (or the retainer's stack size). 0 = off.
+        public int KeepInInventory { get; set; }
+
         // Explicit ordering (1..N). Lower numbers run earlier.
         public int SortOrder { get; set; }
 

@@ -347,6 +347,43 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
         return 99;
     }
 
+    private readonly Dictionary<uint, int> _marketListingMaxCache = new();
+
+    /// <summary>
+    /// Largest quantity the market board accepts in one listing: 9,999 for crystals,
+    /// otherwise min(Item.StackSize, 99) (999-stacks list 99 at a time, 1-stacks list 1).
+    /// </summary>
+    internal int GetMarketListingMax(uint itemId, InventoryType? inventoryType = null)
+    {
+        if (inventoryType == InventoryType.Crystals)
+            return 9999;
+
+        if (_marketListingMaxCache.TryGetValue(itemId, out var cached))
+            return cached;
+
+        int result;
+        try
+        {
+            var row = ECommons.DalamudServices.Svc.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>()?.GetRowOrDefault(itemId);
+            if (row.HasValue && row.Value.StackSize > 0)
+            {
+                var stack = (int)row.Value.StackSize;
+                result = stack >= 9999 ? 9999 : Math.Clamp(stack, 1, 99);
+            }
+            else
+            {
+                return GetStackSizeCap(itemId, inventoryType);
+            }
+        }
+        catch
+        {
+            return GetStackSizeCap(itemId, inventoryType);
+        }
+
+        _marketListingMaxCache[itemId] = result;
+        return result;
+    }
+
     #endregion
 
     #region Start/stop helpers
@@ -385,7 +422,7 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
             return false;
 
         var isHq = inventorySlot->IsHighQuality();
-        var maxStackSize = GetStackSizeCap(itemId, inventoryType);
+        var maxStackSize = GetMarketListingMax(itemId, inventoryType);
         var stackSize = Math.Min((int)inventorySlot->Quantity, maxStackSize);
         var listedCount = ReadCurrentRetainerSellListCount();
         if (!listedCount.HasValue || listedCount.Value >= 20 || stackSize <= 0)
@@ -687,6 +724,7 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
         _pendingSellSlot = default;
         ResetNewListingAttempt();
         _failedSellSlotKeys.Clear();
+        _quantityRejectedSellKeys.Clear();
         _autoListPriceRejections.Clear();
         _sellState.AutoListBadRequestItems.Clear();
         if (Configuration.EnablePerRetainerCaps)
@@ -742,6 +780,7 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
         _pendingSellSlot = default;
         ResetNewListingAttempt();
         _failedSellSlotKeys.Clear();
+        _quantityRejectedSellKeys.Clear();
         _autoListPriceRejections.Clear();
         _sellState.AutoListBadRequestItems.Clear();
         if (Configuration.EnablePerRetainerCaps)
@@ -886,10 +925,10 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
     /// - totalCount across all stacks found
     /// - first sellable slotRef (container, slot) if any
     /// </summary>
-    private Ui.UiReader.InventoryLookupResult FindItemInInventory(uint baseItemId, bool isHq, out InventorySlotRef slotRef)
+    private Ui.UiReader.InventoryLookupResult FindItemInInventory(uint baseItemId, bool isHq, out InventorySlotRef slotRef, int minSlotQuantity = 0)
     {
         slotRef = default;
-        var result = _uiReader.FindItemInInventory(baseItemId, isHq, _failedSellSlotKeys);
+        var result = _uiReader.FindItemInInventory(baseItemId, isHq, _failedSellSlotKeys, minSlotQuantity);
 
         if (result.FoundSellable)
         {
@@ -949,6 +988,7 @@ public unsafe sealed partial class Plugin : IDalamudPlugin
         _attemptedSellSlotQuantityBefore = -1;
         _attemptedListedCountBefore = 0;
         _attemptedSellStartedUtc = DateTime.MinValue;
+        _quantitySetAttempts = 0;
     }
 
     private void BeginNewListingAttempt(InventorySlotRef slotRef, uint itemId, bool isHq, int stackSize, int listedCountBefore,
