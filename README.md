@@ -4,6 +4,10 @@
 
 Retainer market repricing.
 
+[![Latest version](https://img.shields.io/github/v/release/baanderson40/Retainer-Repricer?style=for-the-badge&label=Latest%20version&color=1E8763)](https://github.com/baanderson40/Retainer-Repricer/releases/latest)
+[![Total downloads](https://img.shields.io/github/downloads/baanderson40/Retainer-Repricer/total?style=for-the-badge&label=Total%20downloads&color=1E8763)](https://github.com/baanderson40/Retainer-Repricer/releases)
+[![Last release](https://img.shields.io/github/release-date/baanderson40/Retainer-Repricer?style=for-the-badge&label=Last%20release&color=1E8763)](https://github.com/baanderson40/Retainer-Repricer/releases/latest)
+
 Retainer Repricer handles the tedious work of repricing your retainer sales at the market. It works through each enabled retainer, opens the sell menus, checks current market prices, and lists or reprices items based on your settings. Just stand at a summoning bell, open your retainer list, and hit start—the plugin handles the rest.
 
 ## Features
@@ -26,7 +30,11 @@ Retainer Repricer handles the tedious work of repricing your retainer sales at t
 
 1. In game, open `/xlsettings` → **Experimental**.
 2. Under **Custom Plugin Repositories**, add:
-   `https://raw.githubusercontent.com/baanderson40/dalamud_plugins/main/repo.json`
+
+   ```text
+   https://raw.githubusercontent.com/baanderson40/dalamud_plugins/main/repo.json
+   ```
+
 3. Save, then install **Retainer Repricer** from `/xlplugins`.
 
 ## Requirements
