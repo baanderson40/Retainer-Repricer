@@ -64,8 +64,15 @@ internal unsafe sealed class SellListInventoryPruner
             var key = Configuration.MakeSellKey(entry.ItemId, entry.IsHq);
             var inventoryCount = bagCounts.TryGetValue(key, out var count) ? count : 0;
 
-            if (inventoryCount > 0)
+            // Surplus = bags minus the kept amount. Once no surplus is left, the entry goes (unless pinned above).
+            var keep = Math.Max(0, entry.KeepInInventory);
+            var surplus = inventoryCount - keep;
+            if (surplus > 0)
                 continue;
+
+            if (keep > 0)
+                _log.Information("[RR][Prune] Removing itemId={ItemId} hq={Hq}: have {Count}, keep {Keep} (surplus gone).",
+                    entry.ItemId, entry.IsHq, inventoryCount, keep);
 
             if (_config.RemoveSellItem(entry.ItemId, entry.IsHq, cid))
             {
@@ -90,7 +97,7 @@ internal unsafe sealed class SellListInventoryPruner
         if (removedEntries.Count > 0)
         {
             _log.Information(
-                "[RR][Prune] Removed {Removed} character assignment(s) missing from bags ({Reason}, cid={Cid}).",
+                "[RR][Prune] Removed {Removed} character assignment(s) with no surplus left in bags ({Reason}, cid={Cid}).",
                 removedEntries.Count,
                 reason,
                 cid);

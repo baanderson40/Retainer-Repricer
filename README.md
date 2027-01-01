@@ -92,7 +92,7 @@ The items you want the plugin to list live here.
 - Sell Lists are configured per character; choose the destination character in the list controls.
 - Clear list requires clicking twice so you don't accidentally wipe everything.
 - Each row shows priority, item name, **Min Inv** (how many you need in inventory before listing), **Keep**, **Pin**, and a remove button.
-- **Keep** holds back an amount in your inventory and lists only the surplus. Listing starts once you have Keep + Min Inv (or Keep + a retainer's stack size), and never dips into the kept amount. For example, Keep 99 and Min Inv 99 starts listing at 198 and leaves you 99. 0 lists everything, as before.
+- **Keep** holds back an amount in your inventory and lists only the surplus. Listing starts once you have Keep + Min Inv (or Keep + a retainer's stack size), and never dips into the kept amount. For example, Keep 99 and Min Inv 99 starts listing at 198 and leaves you 99. 0 lists everything, as before. When auto prune runs, an item is removed from the list once nothing is left above the kept amount (surplus = in inventory − Keep, 0 or less); pin it to keep the entry.
 - **Pin** keeps the entry on the list when auto prune runs, even if the item isn't in your inventory.
 - When Smart Sort is active, priority numbers are just for reference—the plugin reorders them automatically.
 - The Smart Sort button reorder your list based on how fast items sell and their average price. If it's disabled, check that Universalis is enabled in Settings.

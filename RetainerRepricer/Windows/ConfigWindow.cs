@@ -714,7 +714,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 TooltipHelper.Show(_config,
                     "Amount to keep in your inventory; only the surplus is listed. " +
-                    "Listing starts at Keep + Min Inv (or Keep + a retainer's stack size). 0 lists everything.");
+                    "Listing starts at Keep + Min Inv (or Keep + a retainer's stack size). 0 lists everything. " +
+                    "Auto prune removes the item once only the kept amount is left; Pin it to keep the entry.");
 
             // Column 4: Pin toggle (keep the entry on the list when auto prune runs)
             ImGui.TableSetColumnIndex(4);
